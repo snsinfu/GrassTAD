@@ -31,7 +31,11 @@ from grasstad.metadata import (
     format_header,
     summarize_records,
 )
-from grasstad.normalize import fill_missing_diagonal_mean, normalize_contact_input
+from grasstad.normalize import (
+    fill_missing_diagonal_mean,
+    find_uninformative_bins,
+    normalize_contact_input,
+)
 from grasstad.output import make_record, records_from_forest, write_tsv
 from grasstad.overlap import call_overlap
 from grasstad.types import ContactInput, DomainRecord
@@ -233,16 +237,23 @@ def _call_tree_mode(
             raise ValueError("internal error: chromosome was not normalized")
         LOG.debug("Computing frequency boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
+        informative = ~find_uninformative_bins(chromosome.counts)
         frequency = fill_missing_diagonal_mean(chromosome.counts)
         frequency_prefix = BandedPrefix.from_banded(frequency)
         scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
         LOG.debug("Selecting candidate pairs on %s", name)
-        minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
+        minima = find_scale_minima(
+            scores,
+            arguments.lsize,
+            arguments.ldiff,
+            informative=informative,
+        )
         minima = merge_close_boundaries(
             scores,
             minima,
             arguments.lsize,
             arguments.merge_radius,
+            informative=informative,
         )
         pairs = build_candidate_pairs(
             minima,
@@ -281,16 +292,23 @@ def _call_overlap_mode(
             raise ValueError("internal error: chromosome was not normalized")
         LOG.debug("Computing frequency boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
+        informative = ~find_uninformative_bins(chromosome.counts)
         frequency = fill_missing_diagonal_mean(chromosome.counts)
         frequency_prefix = BandedPrefix.from_banded(frequency)
         scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
         LOG.debug("Selecting candidate pairs on %s", name)
-        minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
+        minima = find_scale_minima(
+            scores,
+            arguments.lsize,
+            arguments.ldiff,
+            informative=informative,
+        )
         minima = merge_close_boundaries(
             scores,
             minima,
             arguments.lsize,
             arguments.merge_radius,
+            informative=informative,
         )
         pairs_by_scale = build_pairs_by_scale(
             minima,

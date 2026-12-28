@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from grasstad import __version__
+from grasstad.boundaries import merge_close_boundaries
 from grasstad.cli import LOG_DATE_FORMAT, LOG_FORMAT, build_parser, main
 from grasstad.output import HEADER
 from tests.helpers import write_cooler
@@ -448,15 +449,16 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
 ) -> None:
     path = tmp_path / "matrix.cool"
     write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
-    calls: list[tuple[int, int]] = []
+    calls: list[tuple[int, int, np.ndarray | None]] = []
 
     def suppress_all_boundaries(
         scores: np.ndarray,
         minima: np.ndarray,
         lsize: int,
         radius: int,
+        informative: np.ndarray | None = None,
     ) -> np.ndarray:
-        calls.append((lsize, radius))
+        calls.append((lsize, radius, informative))
         return np.zeros_like(minima)
 
     monkeypatch.setattr(
@@ -494,7 +496,77 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
         lines = output_path.read_text().splitlines()
         assert lines == ["\t".join(HEADER)]
 
-    assert calls == [(2, 4), (2, 4)]
+    assert len(calls) == 2
+    for lsize, radius, informative in calls:
+        assert (lsize, radius) == (2, 4)
+        assert informative is not None
+        assert informative.dtype == np.bool_
+        assert informative.shape == (12,)
+        assert informative.all()
+
+
+def test_isolated_zero_bin_is_not_a_boundary_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "matrix.cool"
+    counts = make_block_counts(12, [(0, 5), (6, 11)])
+    counts[3, :] = 0
+    counts[:, 3] = 0
+    write_cooler(path, {"chr1": counts})
+
+    informative_masks: list[np.ndarray | None] = []
+    original_merge = merge_close_boundaries
+
+    def capture_mask(
+        scores: np.ndarray,
+        minima: np.ndarray,
+        lsize: int,
+        radius: int,
+        informative: np.ndarray | None = None,
+    ) -> np.ndarray:
+        informative_masks.append(None if informative is None else informative.copy())
+        return original_merge(scores, minima, lsize, radius, informative=informative)
+
+    monkeypatch.setattr("grasstad.cli.merge_close_boundaries", capture_mask)
+
+    for mode in ("tree", "overlap"):
+        output_path = tmp_path / f"{mode}.tsv"
+        assert (
+            main(
+                [
+                    str(path),
+                    "--mode",
+                    mode,
+                    "--no-balance",
+                    "--min-size",
+                    "3",
+                    "--max-size",
+                    "8",
+                    "--lsize",
+                    "2",
+                    "--ldiff",
+                    "1.0",
+                    "--penalty",
+                    "0.1",
+                    "-o",
+                    str(output_path),
+                ]
+            )
+            == 0
+        )
+        lines = output_path.read_text().splitlines()
+        for line in lines[1:]:
+            row = line.split("\t")
+            assert int(row[3]) != 3
+            assert int(row[4]) != 3
+
+    assert len(informative_masks) == 2
+    for mask in informative_masks:
+        assert mask is not None
+        assert mask.shape == (12,)
+        assert not mask[3]
+        assert int(mask.sum()) == 11
 
 
 def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
