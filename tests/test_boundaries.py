@@ -136,6 +136,38 @@ def test_pairs_for_scale_respects_rank_limit_and_size_range() -> None:
     assert (3, 9) not in pairs
 
 
+def reference_scale_minima(scores: np.ndarray, lsize: int, ldiff: float) -> np.ndarray:
+    n_bins, n_scales = scores.shape
+    minima = np.zeros((n_bins, n_scales), dtype=bool)
+    if n_bins < 3:
+        return minima
+    for scale_index in range(n_scales):
+        column = scores[:, scale_index]
+        sigma = float(np.std(np.diff(column[1:n_bins])))
+        if sigma == 0.0:
+            continue
+        threshold = ldiff * sigma
+        for boundary in range(1, n_bins - 1):
+            low = max(1, boundary - lsize)
+            high = min(n_bins - 2, boundary + lsize)
+            value = column[boundary]
+            neighbors = np.concatenate((column[low:boundary], column[boundary + 1 : high + 1]))
+            if neighbors.size == 0 or value >= float(np.min(neighbors)):
+                continue
+            if float(np.max(column[low : high + 1])) - value < threshold:
+                continue
+            minima[boundary, scale_index] = True
+    return minima
+
+
+def test_numba_scale_minima_matches_reference() -> None:
+    rng = np.random.default_rng(42)
+    scores = rng.normal(size=(30, 6))
+    minima = find_scale_minima(scores, lsize=3, ldiff=1.5)
+    expected = reference_scale_minima(scores, lsize=3, ldiff=1.5)
+    assert np.array_equal(minima, expected)
+
+
 def test_small_chromosome_cases() -> None:
     band_one = band_from_dense(np.ones((1, 1)), band_width=2)
     prefix_one = BandedPrefix.from_banded(band_one)

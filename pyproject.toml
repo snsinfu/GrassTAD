@@ -11,6 +11,7 @@ license = { text = "MIT" }
 dependencies = [
     "cooler",
     "cooltools",
+    "numba>=0.68.1",
     "numpy",
     "pandas",
 ]
