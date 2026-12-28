@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import signal
+import subprocess
+import sys
+import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -183,3 +187,83 @@ def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert main([str(path), "--chroms", "chrX", "--no-balance"]) == 1
     stderr = capsys.readouterr().err
     assert "unknown chromosome" in stderr
+
+
+def _run_script(code: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_entry_exits_by_sigint() -> None:
+    script = """
+import grasstad.cli as cli
+
+def interrupt(*_args, **_kwargs):
+    raise KeyboardInterrupt
+
+cli.load_cooler = interrupt
+raise SystemExit(cli.entry(["matrix.cool", "--no-balance"]))
+"""
+    result = _run_script(script)
+
+    assert result.returncode == -signal.SIGINT
+
+
+def test_entry_runs_cleanup_before_sigint_death(tmp_path: Path) -> None:
+    marker = tmp_path / "cleaned.txt"
+    script = f"""
+from contextlib import contextmanager
+from pathlib import Path
+import grasstad.cli as cli
+
+@contextmanager
+def resource():
+    try:
+        yield
+    finally:
+        Path({str(marker)!r}).write_text("cleaned")
+
+def interrupt(*_args, **_kwargs):
+    with resource():
+        raise KeyboardInterrupt
+
+cli.load_cooler = interrupt
+raise SystemExit(cli.entry(["matrix.cool", "--no-balance"]))
+"""
+    result = _run_script(script)
+
+    assert result.returncode == -signal.SIGINT
+    assert marker.read_text() == "cleaned"
+
+
+def test_main_propagates_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("grasstad.cli.load_cooler", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        main(["matrix.cool", "--no-balance"])
+
+
+def test_main_leaves_sigint_handler_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(8, [(0, 3)])})
+    handler = signal.getsignal(signal.SIGINT)
+
+    assert main([str(path), "--no-balance"]) == 0
+    assert signal.getsignal(signal.SIGINT) is handler
+
+    assert main([str(tmp_path / "missing.cool"), "--no-balance"]) == 1
+    assert signal.getsignal(signal.SIGINT) is handler
+
+
+def test_console_script_uses_entry_wrapper() -> None:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    data = tomllib.loads(pyproject.read_text())
+
+    assert data["project"]["scripts"]["grasstad"] == "grasstad.cli:entry"

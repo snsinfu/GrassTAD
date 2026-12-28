@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-grasstad = "grasstad.cli:main"
+grasstad = "grasstad.cli:entry"
 
 [dependency-groups]
 dev = [

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
+import signal
 import sys
 from collections.abc import Sequence
 from typing import Literal
@@ -230,3 +232,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"grasstad: error: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def entry(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and report Ctrl-C exit to the parent as death by SIGINT."""
+    try:
+        return main(argv)
+    except KeyboardInterrupt:
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGINT)
+        except ValueError:
+            # Exit anyway
+            pass
+        return 130
