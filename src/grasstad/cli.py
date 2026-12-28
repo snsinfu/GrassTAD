@@ -118,7 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--merge-radius",
         type=int,
         default=5,
-        help="Radius in bins for merging nearby boundary minima across scales; 0 disables. Default: 5.",
+        help=(
+            "Radius in bins for merging nearby boundary minima across scales; "
+            "0 disables. Default: 5."
+        ),
     )
     parser.add_argument(
         "--penalty",
