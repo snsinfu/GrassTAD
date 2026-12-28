@@ -94,6 +94,7 @@ def test_tree_mode_end_to_end(tmp_path: Path) -> None:
     assert {row[0] for row in rows} == {"chr1"}
     assert len({row[7] for row in rows}) == len(rows)
     assert all(int(row[1]) < int(row[2]) for row in rows)
+    assert min(int(row[9]) for row in rows) == 1
 
 
 def test_metadata_header_precedes_tsv_and_records_resolved_run(
@@ -439,7 +440,7 @@ def test_overlap_mode_end_to_end(tmp_path: Path) -> None:
     rows = [line.split("\t") for line in lines[1:]]
     assert rows
     assert all(row[8] == "NA" for row in rows)
-    assert all(row[9] == "0" for row in rows)
+    assert all(row[9] == "1" for row in rows)
     assert len({row[7] for row in rows}) == len(rows)
 
 

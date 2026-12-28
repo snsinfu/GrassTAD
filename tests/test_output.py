@@ -71,7 +71,7 @@ def test_records_from_forest_assigns_hierarchy_and_coordinates() -> None:
 
     assert next_id == 5
     assert [record.tad_id for record in records] == [2, 1, 3, 4]
-    assert [record.tad_level for record in records] == [1, 0, 1, 0]
+    assert [record.tad_level for record in records] == [2, 1, 2, 1]
     assert [record.parent_id for record in records] == [1, None, 1, None]
     assert [record.start_bin_local for record in records] == [0, 0, 2, 5]
     assert [record.end_bin_local for record in records] == [2, 4, 4, 9]
@@ -103,7 +103,7 @@ def test_make_record_clamps_end() -> None:
         end_bin_local=10,
         tad_id=1,
         parent_id=None,
-        tad_level=0,
+        tad_level=1,
         tad_mean=0.5,
         tad_score=0.25,
     )
@@ -138,7 +138,7 @@ def test_write_domains_header_and_rows() -> None:
         "5",
         "1",
         "NA",
-        "0",
+        "1",
     ]
     assert float(columns[10]) == pytest.approx(0.8)
     assert float(columns[11]) == pytest.approx(0.7)

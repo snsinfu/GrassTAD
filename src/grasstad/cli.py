@@ -331,7 +331,7 @@ def _call_overlap_mode(
                     end_bin_local=domain.end_bin,
                     tad_id=next_tad_id,
                     parent_id=None,
-                    tad_level=0,
+                    tad_level=1,
                     tad_mean=domain.mean,
                     tad_score=domain.score,
                 )

@@ -65,7 +65,7 @@ def make_document(
     stats: RunStats | None = None,
 ) -> dict[str, object]:
     if stats is None:
-        stats = RunStats(chromosomes=2, bins=20, tads=3, tads_by_level=((0, 1), (1, 2)))
+        stats = RunStats(chromosomes=2, bins=20, tads=3, tads_by_level=((1, 1), (2, 2)))
     return build_document(
         version="1.2.3",
         command=CommandInfo("grasstad", ("matrix.cool", "--metadata", "header")),
@@ -78,14 +78,14 @@ def make_document(
 
 def test_summarize_records_counts_levels() -> None:
     records = [
-        make_record(tad_id=1, tad_level=0),
-        make_record(tad_id=2, tad_level=1, parent_id=1),
-        make_record(tad_id=3, tad_level=1, parent_id=1),
+        make_record(tad_id=1, tad_level=1),
+        make_record(tad_id=2, tad_level=2, parent_id=1),
+        make_record(tad_id=3, tad_level=2, parent_id=1),
     ]
 
     stats = summarize_records(records, chromosomes=1, bins=20)
 
-    assert stats == RunStats(chromosomes=1, bins=20, tads=3, tads_by_level=((0, 1), (1, 2)))
+    assert stats == RunStats(chromosomes=1, bins=20, tads=3, tads_by_level=((1, 1), (2, 2)))
 
 
 def test_summarize_records_handles_no_records() -> None:
@@ -128,7 +128,7 @@ def test_build_document_contains_resolved_parameters_and_stats() -> None:
             "chromosomes": 2,
             "bins": 20,
             "tads": 3,
-            "tads_by_level": {"0": 1, "1": 2},
+            "tads_by_level": {"1": 1, "2": 2},
         },
     }
 

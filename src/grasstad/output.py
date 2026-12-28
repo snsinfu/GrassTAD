@@ -105,7 +105,7 @@ def records_from_forest(
             visit(child, tad_id, level + 1)
 
     for root in roots:
-        visit(root, None, 0)
+        visit(root, None, 1)
 
     records.sort(
         key=lambda record: (record.start_bin_local, record.end_bin_local, record.tad_level)
