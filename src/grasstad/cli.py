@@ -1,8 +1,22 @@
 from __future__ import annotations
 
 import argparse
+import math
+import sys
 from collections.abc import Sequence
 from typing import Literal
+
+from grasstad.boundaries import (
+    build_candidate_pairs,
+    compute_boundary_scores,
+    find_scale_minima,
+)
+from grasstad.dp import call_forest
+from grasstad.inputs import load_cooler
+from grasstad.matrix import BandedPrefix
+from grasstad.normalize import normalize_contact_input
+from grasstad.output import records_from_forest, write_tsv
+from grasstad.types import ContactInput, DomainRecord
 
 OrganizationMode = Literal["tree", "overlap"]
 
@@ -89,7 +103,87 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    if arguments.resolution is not None and arguments.resolution <= 0:
+        parser.error("--resolution must be a positive integer")
+    if arguments.min_size < 1:
+        parser.error("--min-size must be at least 1")
+    if arguments.max_size < arguments.min_size:
+        parser.error("--max-size must be greater than or equal to --min-size")
+    if arguments.lsize < 1:
+        parser.error("--lsize must be at least 1")
+    if not math.isfinite(arguments.ldiff) or arguments.ldiff < 0:
+        parser.error("--ldiff must be a nonnegative finite number")
+    if not math.isfinite(arguments.penalty) or arguments.penalty < 0:
+        parser.error("--penalty must be a nonnegative finite number")
+    if arguments.pseudocount is not None and (
+        not math.isfinite(arguments.pseudocount) or arguments.pseudocount <= 0
+    ):
+        parser.error("--pseudocount must be a positive finite number")
+    if arguments.chroms is not None and not _parse_chroms(arguments.chroms):
+        parser.error("--chroms must contain at least one chromosome name")
+
+
+def _parse_chroms(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _call_tree_mode(
+    contact_input: ContactInput, arguments: argparse.Namespace
+) -> list[DomainRecord]:
+    records: list[DomainRecord] = []
+    next_tad_id = 1
+    for chromosome in contact_input.chromosomes:
+        log_oe = chromosome.log_oe
+        if log_oe is None:
+            raise ValueError("internal error: chromosome was not normalized")
+        prefix = BandedPrefix.from_banded(log_oe)
+        scores = compute_boundary_scores(log_oe, prefix, arguments.max_size)
+        minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
+        pairs = build_candidate_pairs(
+            minima,
+            chromosome.info.n_bins,
+            arguments.min_size,
+            arguments.max_size,
+        )
+        roots = call_forest(
+            log_oe,
+            prefix,
+            pairs,
+            penalty=arguments.penalty,
+            max_size=arguments.max_size,
+        )
+        chromosome_records, next_tad_id = records_from_forest(
+            chromosome.info,
+            roots,
+            first_tad_id=next_tad_id,
+        )
+        records.extend(chromosome_records)
+    return records
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    parser.parse_args(argv)
-    raise NotImplementedError("TAD calling pipeline is not implemented yet")
+    arguments = parser.parse_args(argv)
+    _validate_arguments(parser, arguments)
+    chromosome_names = _parse_chroms(arguments.chroms)
+
+    try:
+        contact_input = load_cooler(
+            arguments.input,
+            resolution=arguments.resolution,
+            chromosomes=chromosome_names,
+            no_balance=arguments.no_balance,
+            band_width=2 * arguments.max_size,
+        )
+        normalize_contact_input(contact_input, pseudocount=arguments.pseudocount)
+        if arguments.mode != "tree":
+            raise ValueError("--mode overlap is not implemented yet")
+        records = _call_tree_mode(contact_input, arguments)
+        write_tsv(records, arguments.output)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        print(f"grasstad: error: {exc}", file=sys.stderr)
+        return 1
+    return 0

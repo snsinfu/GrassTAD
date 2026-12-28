@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import numpy as np
 import pytest
 
 from grasstad.cli import build_parser, main
+from grasstad.output import HEADER
+from tests.helpers import write_cooler
+
+
+def make_block_counts(n_bins: int, blocks: list[tuple[int, int]]) -> np.ndarray:
+    counts = np.ones((n_bins, n_bins), dtype=np.int64)
+    for start, end in blocks:
+        counts[start : end + 1, start : end + 1] = 20
+    return counts
 
 
 def test_help_prints_usage(capsys: pytest.CaptureFixture[str]) -> None:
@@ -23,3 +35,114 @@ def test_parser_defaults() -> None:
     assert arguments.min_size == 3
     assert arguments.max_size == 200
     assert arguments.output == "-"
+
+
+def test_tree_mode_end_to_end(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    counts = make_block_counts(12, [(0, 5), (6, 11)])
+    write_cooler(path, {"chr1": counts})
+    output_path = tmp_path / "out.tsv"
+
+    exit_code = main(
+        [
+            str(path),
+            "--no-balance",
+            "--min-size",
+            "3",
+            "--max-size",
+            "8",
+            "--lsize",
+            "2",
+            "--ldiff",
+            "1.0",
+            "--penalty",
+            "0.1",
+            "-o",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    lines = output_path.read_text().splitlines()
+    assert lines[0].split("\t") == list(HEADER)
+    rows = [line.split("\t") for line in lines[1:]]
+    assert rows
+    assert all(len(row) == len(HEADER) for row in rows)
+    assert {row[0] for row in rows} == {"chr1"}
+    assert len({row[7] for row in rows}) == len(rows)
+    assert all(int(row[1]) < int(row[2]) for row in rows)
+
+
+def test_tree_mode_multiple_chromosomes_and_filter(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(
+        path,
+        {
+            "chr1": make_block_counts(12, [(0, 5), (6, 11)]),
+            "chr2": make_block_counts(9, [(0, 3), (5, 8)]),
+        },
+    )
+
+    all_output = tmp_path / "all.tsv"
+    assert (
+        main(
+            [
+                str(path),
+                "--no-balance",
+                "--min-size",
+                "3",
+                "--max-size",
+                "8",
+                "--lsize",
+                "2",
+                "--ldiff",
+                "1.0",
+                "-o",
+                str(all_output),
+            ]
+        )
+        == 0
+    )
+    rows = [line.split("\t") for line in all_output.read_text().splitlines()[1:]]
+    assert {row[0] for row in rows} == {"chr1", "chr2"}
+    assert len({row[7] for row in rows}) == len(rows)
+    chromosomes = [row[0] for row in rows]
+    assert chromosomes == sorted(chromosomes, key=["chr1", "chr2"].index)
+
+    filtered_output = tmp_path / "chr2.tsv"
+    assert (
+        main(
+            [
+                str(path),
+                "--chroms",
+                "chr2",
+                "--no-balance",
+                "--min-size",
+                "3",
+                "--max-size",
+                "8",
+                "--lsize",
+                "2",
+                "--ldiff",
+                "1.0",
+                "-o",
+                str(filtered_output),
+            ]
+        )
+        == 0
+    )
+    filtered_rows = [line.split("\t") for line in filtered_output.read_text().splitlines()[1:]]
+    assert filtered_rows
+    assert {row[0] for row in filtered_rows} == {"chr2"}
+
+
+def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(8, [(0, 3)])})
+
+    with pytest.raises(SystemExit):
+        main([str(path), "--min-size", "5", "--max-size", "3"])
+
+    assert main([str(path), "--chroms", "chrX", "--no-balance"]) == 1
+    stderr = capsys.readouterr().err
+    assert "unknown chromosome" in stderr
