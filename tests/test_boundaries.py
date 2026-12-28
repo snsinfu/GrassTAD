@@ -41,15 +41,41 @@ def test_compute_boundary_scores_matches_dense_blocks() -> None:
 
     assert scores.shape == (n_bins, max_size)
     assert np.all(scores[0] == 0.0)
+    assert np.all(scores[-1] == 0.0)
     for window in range(1, max_size + 1):
-        for boundary in range(1, n_bins):
+        for boundary in range(1, n_bins - 1):
             left_width = min(boundary, window)
-            right_width = min(n_bins - boundary, window)
+            right_width = min(n_bins - boundary - 1, window)
             expected = dense[
                 boundary - left_width : boundary,
-                boundary : boundary + right_width,
+                boundary + 1 : boundary + 1 + right_width,
             ].mean()
             assert scores[boundary, window - 1] == pytest.approx(expected)
+
+
+def test_compute_boundary_scores_skips_boundary_bin() -> None:
+    n_bins = 5
+    max_size = 2
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    dense[1, 2] = dense[2, 1] = 100.0
+    dense[2, 3] = dense[3, 2] = 200.0
+    dense[1, 3] = dense[3, 1] = 7.0
+    band = band_from_dense(dense, band_width=2 * max_size)
+    prefix = BandedPrefix.from_banded(band)
+
+    scores = compute_boundary_scores(band, prefix, max_size=max_size)
+
+    # Window 1 at boundary 2 uses (1, 3), not contacts involving bin 2.
+    assert scores[2, 0] == pytest.approx(7.0)
+    # Window 2 at boundary 2 averages rows 0..1 and columns 3..4.
+    assert scores[2, 1] == pytest.approx(7.0 / 4.0)
+
+
+def test_compute_boundary_scores_short_chromosomes() -> None:
+    band_two = band_from_dense(np.ones((2, 2)), band_width=2)
+    prefix_two = BandedPrefix.from_banded(band_two)
+    scores_two = compute_boundary_scores(band_two, prefix_two, max_size=2)
+    assert np.all(scores_two == 0.0)
 
 
 def test_find_scale_minima_detects_depleted_boundary() -> None:
@@ -81,13 +107,14 @@ def test_find_scale_minima_on_block_matrix_with_boundary() -> None:
     dense = np.ones((n_bins, n_bins), dtype=np.float64)
     dense[4:, :4] = -1.0
     dense[:4, 4:] = -1.0
+    dense[3, 5] = dense[5, 3] = -2.0
     band = band_from_dense(dense, band_width=6)
     prefix = BandedPrefix.from_banded(band)
     scores = compute_boundary_scores(band, prefix, max_size=3)
 
     minima = find_scale_minima(scores, lsize=1, ldiff=1.0)
     assert minima[4, 0]
-    assert np.all(scores[4] < scores[3])
+    assert scores[4, 0] < scores[3, 0]
 
 
 def test_scale_boundaries_and_candidate_pairs() -> None:

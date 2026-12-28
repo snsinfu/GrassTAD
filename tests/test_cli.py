@@ -19,7 +19,9 @@ from tests.helpers import write_cooler
 
 
 def make_block_counts(n_bins: int, blocks: list[tuple[int, int]]) -> np.ndarray:
-    counts = np.ones((n_bins, n_bins), dtype=np.int64)
+    rng = np.random.default_rng(1)
+    upper = rng.integers(1, 4, size=(n_bins, n_bins), dtype=np.int64)
+    counts = np.triu(upper) + np.triu(upper, 1).T
     for start, end in blocks:
         counts[start : end + 1, start : end + 1] = 20
     return counts

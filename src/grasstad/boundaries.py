@@ -68,20 +68,20 @@ def _boundary_scores_kernel(
     max_size: int,
 ) -> np.ndarray:
     scores = np.zeros((n_bins, max_size), dtype=np.float64)
-    if n_bins < 2:
+    if n_bins < 3:
         return scores
     for window in range(1, max_size + 1):
-        for boundary in range(1, n_bins):
+        for boundary in range(1, n_bins - 1):
             left_width = min(boundary, window)
-            right_width = min(n_bins - boundary, window)
+            right_width = min(n_bins - boundary - 1, window)
             total = _upper_rectangle_sum(
                 prefix,
                 n_bins,
                 band_width,
                 boundary - left_width,
                 boundary - 1,
-                boundary,
-                boundary + right_width - 1,
+                boundary + 1,
+                boundary + right_width,
             )
             scores[boundary, window - 1] = total / (left_width * right_width)
     return scores
@@ -154,6 +154,9 @@ def compute_boundary_scores(
     max_size: int,
 ) -> np.ndarray:
     """Compute average contact-frequency flanking scores for all bins and windows.
+
+    The boundary bin itself is excluded from both flanks. Rows `0` and
+    `n_bins - 1` are chromosome endpoints and have zero scores.
 
     Args:
         frequency: Observed contact-frequency band for one chromosome.
