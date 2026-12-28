@@ -1,3 +1,6 @@
 .*
 _*
 !.gitignore
+!.python-version
+!__init__.py
+!__main__.py

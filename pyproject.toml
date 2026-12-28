@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "grasstad"
+version = "0.1.0"
+description = "Hierarchical TAD calling for Hi-C contact matrices"
+requires-python = ">=3.11,<3.15"
+license = { text = "MIT" }
+dependencies = [
+    "cooler",
+    "cooltools",
+    "numpy",
+    "pandas",
+]
+
+[project.scripts]
+grasstad = "grasstad.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+    "ty",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/grasstad"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "SIM", "UP"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.ty.environment]
+python-version = "3.12"
