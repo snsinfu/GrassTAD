@@ -1,0 +1,290 @@
+# GrassTAD algorithm
+
+This document describes the TAD calling algorithm implemented by GrassTAD. All
+scores and means are expressed in log2(O/E) units.
+
+GrassTAD follows the OnTAD approach: it detects candidate boundaries by sweeping
+a TopDom-style block-average statistic over window sizes, pairs candidate
+boundaries with dynamic programming, and deconvolves nested TAD signals. The
+main differences from OnTAD are:
+
+- Distance normalization uses an explicit expected `P(s)` curve and a
+  log2(O/E) transform with defined pseudocount and missing-value behavior.
+- A parent TAD is accepted based on its own exclusive score, not on a total
+  score that includes its children.
+- Matrix storage and dynamic programming are restricted to a diagonal band to
+  save memory.
+- A separate flat mode reports overlapping domains without a hierarchy.
+
+## 1. Notation and matrix representation
+
+Let `X` be a symmetric `L x L` contact matrix for one chromosome, with bins
+indexed `0, ..., L - 1`. The matrix is stored only in a diagonal band because
+every score used below depends on contacts at distance at most `2 * max_size`:
+
+- `max_size` is the maximum TAD length in bins.
+- `min_size` is the minimum TAD length in bins.
+- `band_width = 2 * max_size`.
+- For each bin `i` and distance `d` in `0, ..., band_width`, the band stores
+  `X[i, i + d]`.
+
+A candidate TAD is an interval `[a, b]` of bins inclusive, with length
+`l = b - a + 1`. Boundaries `a` and `b` are boundary bins. Adjacent TADs may
+share one boundary bin.
+
+## 2. Distance normalization and log-transform
+
+### 2.1 Balanced counts
+
+If the cooler input has a balancing-weight column and balancing is enabled, the
+observed count `obs[i, j]` is the balanced value
+`weight[i] * count[i, j] * weight[j]`. Otherwise `obs[i, j]` is the raw count. A
+missing balanced value is treated as missing data.
+
+### 2.2 Expected contact frequency P(s)
+
+For each genomic distance `d = j - i`, the expected contact frequency `E[d]`
+is the average of the observed values on diagonal `d`. For cooler input it is
+computed with the same diagonal-average definition as `cooltools`
+`expected_cis`:
+
+- Expected values are calculated per chromosome.
+- The diagonal is included.
+- Values are smoothed over distance.
+
+Let `W[d]` be the number of valid entries used for diagonal `d`. Then
+
+```text
+E[d] = sum_{i} obs[i, i + d] / W[d]
+```
+
+where `obs` is the chosen observed matrix: balanced counts when balancing is
+enabled, raw counts otherwise. If `E[d]` is zero, NaN, or unavailable, the
+normalized value at that distance is neutral zero.
+
+### 2.3 Pseudocount and log2(O/E)
+
+Let `alpha` be the pseudocount. By default `alpha` is the minimum positive
+finite count among the selected input bands. A user-supplied pseudocount
+overrides it. If no positive count exists, `alpha = 1`.
+
+For each valid observed value:
+
+```text
+Y[i, j] = log2((obs[i, j] + alpha) / (E[j - i] + alpha))
+```
+
+Missing balanced values map to `Y[i, j] = 0`, the neutral value corresponding
+to `O/E = 1`. Absent sparse entries are real zero counts and use the same
+formula with `obs[i, j] = 0`.
+
+## 3. Boundary detection
+
+This stage follows OnTAD's multiscale sweep of the TopDom-style boundary
+statistic.
+
+### 3.1 Multi-scale boundary statistic
+
+For a window of half-width `w` (`1 <= w <= max_size`) and a boundary bin `i`,
+define the left and right half-widths clamped by chromosome edges:
+
+```text
+w_L = min(i, w)
+w_R = min(L - i, w)
+```
+
+The boundary statistic is the average of the block spanning the boundary:
+
+```text
+S_w(i) = mean of Y[r, c]
+         for r in [i - w_L, i - 1]
+         and c in [i, i + w_R - 1]
+```
+
+Truncating `w_L` and `w_R` at chromosome edges handles short edge windows.
+Small values of `S_w(i)` indicate strong separation between the left and right
+flanks and therefore candidate boundaries.
+
+### 3.2 Local minima
+
+For each window `w` and internal boundary `i` (`1 <= i <= L - 2`), let `N(i)` be
+the window around `i` with half-width `lsize`, clamped to the chromosome:
+
+```text
+N(i) = {k : max(1, i - lsize) <= k <= min(L - 2, i + lsize)}
+```
+
+A boundary `i` is a local minimum when it is a strict, prominent minimum in `N(i)`:
+
+```text
+1. S_w(i) < S_w(k)   for all k in N(i), k != i
+2. max_{k in N(i)} S_w(k) - S_w(i) >= ldiff * sigma_w
+```
+
+Here `sigma_w` is the standard deviation of the first differences
+`D_w(i) = S_w(i + 1) - S_w(i)` along the boundary axis:
+
+```text
+sigma_w = sqrt(mean((D_w - mean(D_w))^2))
+```
+
+If `sigma_w == 0`, no internal minima are found for that window.
+
+Chromosome endpoint bins `0` and `L - 1` are always candidate boundaries.
+
+### 3.3 Candidate boundary pairs
+
+The union of local minima over all windows gives the candidate boundary set.
+For each window `w` separately:
+
+1. Sort its local minima.
+2. Mark pairs of local minima whose rank difference is at most 5, following
+   OnTAD.
+3. Mark pairs from chromosome endpoint `0` to each local minimum.
+4. Mark pairs from each local minimum to chromosome endpoint `L - 1`.
+
+Union the marked pairs across all windows. A pair `(a, b)` is an allowed TAD
+interval when:
+
+```text
+min_size <= b - a + 1 <= max_size
+```
+
+## 4. Forest DP and boundary pairing
+
+This stage follows OnTAD's interval scoring and dynamic programming, with one
+change in parent acceptance: the parent threshold uses the parent's own score
+instead of a total score that includes child scores.
+
+### 4.1 Exclusive mean and interval score
+
+For an allowed interval `[a, b]` with length `l = b - a + 1`, let its child
+forest be a set of selected TADs contained in `[a, b]`. Children may share a
+boundary with the parent or with each other.
+
+The **exclusive mean** is the mean of `Y` over the block `[a, b] x [a, b]`,
+excluding all cells covered by selected child TAD blocks. When two adjacent
+child blocks share a boundary bin, their single shared diagonal cell is
+subtracted only once.
+
+The left flank is the `l x l` off-diagonal block immediately to the left of the
+interval, clipped to the chromosome: rows `[max(0, a - l), a - 1]`, columns
+`[a, b]`. The right flank is the corresponding block immediately to the right:
+rows `[a, b]`, columns `[b + 1, min(L - 1, b + l)]`. Each flank mean is the
+average over the existing cells in that block. If neither flank exists, the
+flank baseline is the neutral value `0`. Otherwise the flank baseline is the
+larger of the available left and right flank means.
+
+The own score of interval `[a, b]` is:
+
+```text
+own_delta(a, b) = exclusive_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
+```
+
+### 4.2 Own-score threshold for weak parents
+
+OnTAD emits a parent when its total score, including descendant scores, is
+positive. This allows strong children to carry a weak parent whose inter-child
+contacts are not enriched relative to the flanking regions.
+
+Here the parent decision uses only `own_delta`, which measures the parent's
+residual contacts after child blocks are removed against the flanking regions.
+An interval `[a, b]` is emitted as a TAD only when `own_delta(a, b) > 0`.
+Otherwise the interval is not emitted and its selected children are promoted
+to the caller's level. Strong children therefore cannot carry a weak parent.
+
+The total score used for optimization is retained, but it is never used to
+decide whether a parent interval is emitted.
+
+### 4.3 Dynamic programming
+
+This is the standard interval-scheduling dynamic program over candidate
+intervals, augmented with nested child selection. For allowed intervals in
+increasing order of length:
+
+1. Select the child forest inside `[a, b]` using smaller allowed intervals,
+   allowing gaps and shared boundary bins.
+2. Compute the **exclusive mean** by subtracting the union of selected child
+   blocks.
+3. Compute the flank baseline and `own_delta`.
+4. Store the child selection and:
+   - if `own_delta > 0`, emit `[a, b]` and set `tad_score = own_delta`,
+     `tad_mean = exclusive_mean`;
+   - otherwise keep the child selection as the forest for this interval.
+
+Only valid intervals within the size limit are stored. The hierarchy is the
+nested forest of emitted intervals. Each emitted TAD records its parent, or has
+no parent when it is a root. `tad_level` is 0 for roots and increases by one for
+each nesting level.
+
+## 5. Flat overlap mode
+
+Hi-C contact maps are ensemble averages of cell populations. TADs from
+different subpopulations, or domains detected at different scales, can overlap
+without forming a clean nesting hierarchy. Flat overlap mode reports such
+domains without a parent-child hierarchy.
+
+For each window scale `w` in `1, ..., max_size`:
+
+1. Use that scale's local minima plus chromosome endpoints as boundary candidates.
+2. Use that scale's marked boundary pairs, filtered by the size range.
+3. Score each candidate interval independently:
+
+```text
+flat_score(a, b) = block_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
+```
+
+   Here `block_mean(a, b)` is the mean over the full diagonal block `[a, b]`;
+   no child blocks are excluded.
+
+4. Run a flat segmentation DP over that scale's candidate boundaries that
+   selects positive-score domains in increasing order, allows gaps, and allows
+   adjacent domains to share a boundary bin.
+
+Union the selected intervals across all scales and deduplicate exact
+`(chrom, start_bin, end_bin)` intervals by keeping the highest-scoring record.
+Partial overlaps and containment are retained. Every emitted domain has
+`parent_id = NA` and `tad_level = 0`. Because no hierarchy is built in this
+mode, `tad_mean` is the full block mean and does not exclude other domains.
+
+## 6. Output conventions
+
+Output columns are:
+
+```text
+chrom	start	end	start_bin	end_bin	start_bin_global	end_bin_global	tad_id	parent_id	tad_level	tad_mean	tad_score
+```
+
+- `chrom`: chromosome name.
+- `start`, `end`: integer, 0-based, half-open bp coordinates; the midpoint
+  conversion is described below.
+- `start_bin`, `end_bin`: chrom-local, 0-based, inclusive bin indices.
+- `start_bin_global`, `end_bin_global`: cooler global bin indices.
+- `tad_id`: unique integer across the output.
+- `parent_id`: parent `tad_id` in tree mode; `NA` for roots and in overlap mode.
+- `tad_level`: 0 for roots; 0 for all domains in overlap mode.
+- `tad_mean`: exclusive mean log2(O/E); full block mean in overlap mode.
+- `tad_score`: own score from the threshold rule; independent interval score in
+  overlap mode.
+
+Using full bin boundaries would make adjacent domains that share a boundary
+bin appear to overlap; that is a coordinate artifact, not a biological overlap.
+GrassTAD therefore uses boundary-bin midpoints. For an interior domain with
+inclusive bins `[a, b]`:
+
+```text
+start = floor((a + 0.5) * resolution)
+end   = floor((b + 0.5) * resolution)
+```
+
+If the domain starts at the first bin (`a == 0`), set `start = 0`. If it ends
+at the last bin (`b == L - 1`), set `end = chrom_length`. Adjacent
+shared-boundary domains then meet without overlapping, while nested TADs and
+true overlaps in flat overlap mode still overlap as intended.
+
+## 7. Complexity
+
+The banded matrix and banded prefix sums require `O(L * max_size)` memory.
+Boundary statistics require `O(L * max_size)` block queries. The dynamic
+programming is restricted to allowed candidate pairs and maximum interval
+length, avoiding dense `L x L` scoring tables.
