@@ -17,8 +17,8 @@ HEADER = (
     "end",
     "start_bin",
     "end_bin",
-    "start_bin_global",
-    "end_bin_global",
+    "start_bin_local",
+    "end_bin_local",
     "tad_id",
     "parent_id",
     "tad_level",
@@ -44,8 +44,8 @@ def bin_interval_to_bp(
 def make_record(
     info: ChromosomeInfo,
     *,
-    start_bin: int,
-    end_bin: int,
+    start_bin_local: int,
+    end_bin_local: int,
     tad_id: int,
     parent_id: int | None,
     tad_level: int,
@@ -53,8 +53,8 @@ def make_record(
     tad_score: float,
 ) -> DomainRecord:
     start, end = bin_interval_to_bp(
-        start_bin,
-        end_bin,
+        start_bin_local,
+        end_bin_local,
         resolution=info.resolution,
         n_bins=info.n_bins,
         chrom_length=info.length,
@@ -63,10 +63,10 @@ def make_record(
         chrom=info.name,
         start=start,
         end=end,
-        start_bin=start_bin,
-        end_bin=end_bin,
-        start_bin_global=info.bin_offset + start_bin,
-        end_bin_global=info.bin_offset + end_bin,
+        start_bin=info.bin_offset + start_bin_local,
+        end_bin=info.bin_offset + end_bin_local,
+        start_bin_local=start_bin_local,
+        end_bin_local=end_bin_local,
         tad_id=tad_id,
         parent_id=parent_id,
         tad_level=tad_level,
@@ -92,8 +92,8 @@ def records_from_forest(
         records.append(
             make_record(
                 info,
-                start_bin=node.start_bin,
-                end_bin=node.end_bin,
+                start_bin_local=node.start_bin,
+                end_bin_local=node.end_bin,
                 tad_id=tad_id,
                 parent_id=parent_id,
                 tad_level=level,
@@ -107,7 +107,9 @@ def records_from_forest(
     for root in roots:
         visit(root, None, 0)
 
-    records.sort(key=lambda record: (record.start_bin, record.end_bin, record.tad_level))
+    records.sort(
+        key=lambda record: (record.start_bin_local, record.end_bin_local, record.tad_level)
+    )
     return records, next_tad_id
 
 
@@ -131,8 +133,8 @@ def write_domains(
                 record.end,
                 record.start_bin,
                 record.end_bin,
-                record.start_bin_global,
-                record.end_bin_global,
+                record.start_bin_local,
+                record.end_bin_local,
                 record.tad_id,
                 parent_id,
                 record.tad_level,

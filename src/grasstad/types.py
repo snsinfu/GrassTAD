@@ -50,8 +50,8 @@ class DomainRecord:
     end: int
     start_bin: int
     end_bin: int
-    start_bin_global: int
-    end_bin_global: int
+    start_bin_local: int
+    end_bin_local: int
     tad_id: int
     parent_id: int | None
     tad_level: int

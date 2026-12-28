@@ -327,8 +327,8 @@ def _call_overlap_mode(
             records.append(
                 make_record(
                     chromosome.info,
-                    start_bin=domain.start_bin,
-                    end_bin=domain.end_bin,
+                    start_bin_local=domain.start_bin,
+                    end_bin_local=domain.end_bin,
                     tad_id=next_tad_id,
                     parent_id=None,
                     tad_level=0,

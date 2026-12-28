@@ -73,10 +73,10 @@ def test_records_from_forest_assigns_hierarchy_and_coordinates() -> None:
     assert [record.tad_id for record in records] == [2, 1, 3, 4]
     assert [record.tad_level for record in records] == [1, 0, 1, 0]
     assert [record.parent_id for record in records] == [1, None, 1, None]
-    assert [record.start_bin for record in records] == [0, 0, 2, 5]
-    assert [record.end_bin for record in records] == [2, 4, 4, 9]
-    assert [record.start_bin_global for record in records] == [50, 50, 52, 55]
-    assert [record.end_bin_global for record in records] == [52, 54, 54, 59]
+    assert [record.start_bin_local for record in records] == [0, 0, 2, 5]
+    assert [record.end_bin_local for record in records] == [2, 4, 4, 9]
+    assert [record.start_bin for record in records] == [50, 50, 52, 55]
+    assert [record.end_bin for record in records] == [52, 54, 54, 59]
     assert [(record.start, record.end) for record in records] == [
         (0, 25),
         (0, 45),
@@ -99,8 +99,8 @@ def test_make_record_clamps_end() -> None:
     )
     record = make_record(
         info,
-        start_bin=1,
-        end_bin=10,
+        start_bin_local=1,
+        end_bin_local=10,
         tad_id=1,
         parent_id=None,
         tad_level=0,
@@ -132,10 +132,10 @@ def test_write_domains_header_and_rows() -> None:
         "chr1",
         "25",
         "55",
-        "2",
-        "5",
         "52",
         "55",
+        "2",
+        "5",
         "1",
         "NA",
         "0",
