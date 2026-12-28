@@ -50,7 +50,8 @@ computed with the same diagonal-average definition as `cooltools`
 
 - Expected values are calculated per chromosome.
 - The diagonal is included.
-- Values are smoothed over distance.
+- Values are smoothed over distance. When smoothing leaves a distance
+  undefined, the unsmoothed diagonal average is used.
 
 Let `W[d]` be the number of valid entries used for diagonal `d`. Then
 
