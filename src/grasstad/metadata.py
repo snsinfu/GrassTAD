@@ -34,6 +34,7 @@ class RunParameters:
     min_size_bins: int
     max_size_bins: int
     lsize_bins: int
+    merge_radius_bins: int
     ldiff_sd: float
     penalty_log2_oe: float
     pseudocount: float
@@ -106,6 +107,7 @@ def build_document(
             "min_size_bins": parameters.min_size_bins,
             "max_size_bins": parameters.max_size_bins,
             "lsize_bins": parameters.lsize_bins,
+            "merge_radius_bins": parameters.merge_radius_bins,
             "ldiff_sd": parameters.ldiff_sd,
             "penalty_log2_oe": parameters.penalty_log2_oe,
             "pseudocount": parameters.pseudocount,

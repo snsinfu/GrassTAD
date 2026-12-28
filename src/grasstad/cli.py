@@ -362,6 +362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     min_size_bins=arguments.min_size,
                     max_size_bins=arguments.max_size,
                     lsize_bins=arguments.lsize,
+                    merge_radius_bins=arguments.merge_radius,
                     ldiff_sd=arguments.ldiff,
                     penalty_log2_oe=arguments.penalty,
                     pseudocount=pseudocount,

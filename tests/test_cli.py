@@ -137,6 +137,7 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "min_size_bins": 3,
         "max_size_bins": 8,
         "lsize_bins": 2,
+        "merge_radius_bins": 5,
         "ldiff_sd": 1.0,
         "penalty_log2_oe": 0.24,
         "pseudocount": 1.0,
