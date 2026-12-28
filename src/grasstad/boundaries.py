@@ -136,27 +136,27 @@ def _scale_minima_kernel(
 
 
 def compute_boundary_scores(
-    log_oe: BandedMatrix,
+    frequency: BandedMatrix,
     prefix: BandedPrefix,
     max_size: int,
 ) -> np.ndarray:
-    """Compute average log2(O/E) flanking scores for all bins and windows.
+    """Compute average contact-frequency flanking scores for all bins and windows.
 
     Args:
-        log_oe: Normalized contact band for one chromosome.
-        prefix: Banded prefix sums for `log_oe`.
+        frequency: Observed contact-frequency band for one chromosome.
+        prefix: Banded prefix sums for `frequency`.
         max_size: Maximum window half-width in bins.
 
     Returns:
         2D array with shape `(n_bins, max_size)`; column `window - 1` holds
         boundary scores for window half-width `window`.
     """
-    if log_oe.n_bins != prefix.n_bins or log_oe.band_width != prefix.band_width:
-        raise ValueError("log_oe and prefix dimensions do not match")
+    if frequency.n_bins != prefix.n_bins or frequency.band_width != prefix.band_width:
+        raise ValueError("frequency and prefix dimensions do not match")
     return _boundary_scores_kernel(
         prefix.prefix,
-        log_oe.n_bins,
-        log_oe.band_width,
+        frequency.n_bins,
+        frequency.band_width,
         int(max_size),
     )
 

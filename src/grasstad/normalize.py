@@ -27,6 +27,25 @@ def compute_default_pseudocount(contact_input: ContactInput) -> float:
     return float(min(np.min(values) for values in positive_values))
 
 
+def fill_missing_diagonal_mean(counts: BandedMatrix) -> BandedMatrix:
+    """Replace non-finite counts with the finite mean of each distance diagonal."""
+    values = np.array(counts.values, dtype=np.float64, copy=True)
+    for distance in range(counts.band_width + 1):
+        valid_rows = counts.n_bins - distance
+        if valid_rows <= 0:
+            continue
+        column = values[:valid_rows, distance]
+        finite = np.isfinite(column)
+        fill_value = float(np.mean(column[finite])) if np.any(finite) else 0.0
+        column[~finite] = fill_value
+
+    return BandedMatrix(
+        values=values,
+        n_bins=counts.n_bins,
+        band_width=counts.band_width,
+    )
+
+
 def log_oe_from_expected(
     counts: BandedMatrix,
     expected: np.ndarray,

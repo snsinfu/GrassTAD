@@ -25,6 +25,15 @@ def make_block_counts(n_bins: int, blocks: list[tuple[int, int]]) -> np.ndarray:
     return counts
 
 
+def make_noisy_block_counts(n_bins: int, blocks: list[tuple[int, int]]) -> np.ndarray:
+    rng = np.random.default_rng(0)
+    upper = rng.integers(1, 4, size=(n_bins, n_bins), dtype=np.int64)
+    counts = np.triu(upper) + np.triu(upper, 1).T
+    for start, end in blocks:
+        counts[start : end + 1, start : end + 1] = 20
+    return counts
+
+
 def test_help_prints_usage(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc_info:
         main(["--help"])
@@ -334,7 +343,7 @@ def test_tree_mode_multiple_chromosomes_and_filter(tmp_path: Path) -> None:
         path,
         {
             "chr1": make_block_counts(12, [(0, 5), (6, 11)]),
-            "chr2": make_block_counts(9, [(0, 3), (5, 8)]),
+            "chr2": make_noisy_block_counts(9, [(0, 3), (5, 8)]),
         },
     )
 

@@ -10,6 +10,7 @@ from grasstad.inputs import load_cooler
 from grasstad.matrix import BandedMatrix
 from grasstad.normalize import (
     compute_default_pseudocount,
+    fill_missing_diagonal_mean,
     log_oe_from_expected,
     normalize_contact_input,
 )
@@ -85,6 +86,30 @@ def test_pseudocount_override_and_validation(tmp_path: Path) -> None:
     for invalid in (0.0, -1.0, np.nan, np.inf):
         with pytest.raises(ValueError, match="pseudocount"):
             normalize_contact_input(contact, pseudocount=invalid)
+
+
+def test_fill_missing_diagonal_mean_uses_valid_diagonal_values() -> None:
+    values = np.array(
+        [
+            [np.nan, 2.0, np.nan, 1.0],
+            [4.0, 2.0, 7.0, 5.0],
+            [6.0, np.nan, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    counts = BandedMatrix(values=values, n_bins=3, band_width=3)
+
+    filled = fill_missing_diagonal_mean(counts)
+
+    assert filled.n_bins == counts.n_bins
+    assert filled.band_width == counts.band_width
+    assert filled.values[0, 0] == pytest.approx(5.0)
+    assert filled.values[0, 1] == pytest.approx(2.0)
+    assert filled.values[0, 2] == 0.0
+    assert filled.values[1, 0] == pytest.approx(4.0)
+    assert filled.values[1, 1] == pytest.approx(2.0)
+    assert filled.values[2, 0] == pytest.approx(6.0)
+    assert np.isnan(counts.values[0, 0])
 
 
 def test_log_oe_from_expected_handles_missing_and_invalid_values() -> None:

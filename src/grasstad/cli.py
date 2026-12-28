@@ -30,7 +30,7 @@ from grasstad.metadata import (
     format_header,
     summarize_records,
 )
-from grasstad.normalize import normalize_contact_input
+from grasstad.normalize import fill_missing_diagonal_mean, normalize_contact_input
 from grasstad.output import make_record, records_from_forest, write_tsv
 from grasstad.overlap import call_overlap
 from grasstad.types import ContactInput, DomainRecord
@@ -216,9 +216,11 @@ def _call_tree_mode(
         log_oe = chromosome.log_oe
         if log_oe is None:
             raise ValueError("internal error: chromosome was not normalized")
-        LOG.debug("Computing boundary scores on %s", name)
+        LOG.debug("Computing frequency boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
-        scores = compute_boundary_scores(log_oe, prefix, arguments.max_size)
+        frequency = fill_missing_diagonal_mean(chromosome.counts)
+        frequency_prefix = BandedPrefix.from_banded(frequency)
+        scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
         LOG.debug("Selecting candidate pairs on %s", name)
         minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
         pairs = build_candidate_pairs(
@@ -256,9 +258,11 @@ def _call_overlap_mode(
         log_oe = chromosome.log_oe
         if log_oe is None:
             raise ValueError("internal error: chromosome was not normalized")
-        LOG.debug("Computing boundary scores on %s", name)
+        LOG.debug("Computing frequency boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
-        scores = compute_boundary_scores(log_oe, prefix, arguments.max_size)
+        frequency = fill_missing_diagonal_mean(chromosome.counts)
+        frequency_prefix = BandedPrefix.from_banded(frequency)
+        scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
         LOG.debug("Selecting candidate pairs on %s", name)
         minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
         pairs_by_scale = build_pairs_by_scale(
