@@ -18,6 +18,7 @@ from grasstad.boundaries import (
     build_pairs_by_scale,
     compute_boundary_scores,
     find_scale_minima,
+    merge_close_boundaries,
 )
 from grasstad.dp import call_forest
 from grasstad.inputs import load_cooler
@@ -114,6 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Local-minimum significance threshold in standard deviations. Default: 1.96.",
     )
     parser.add_argument(
+        "--merge-radius",
+        type=int,
+        default=5,
+        help="Radius in bins for merging nearby boundary minima across scales; 0 disables. Default: 5.",
+    )
+    parser.add_argument(
         "--penalty",
         type=float,
         default=0.1,
@@ -155,6 +162,8 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
         parser.error("--lsize must be at least 1")
     if not math.isfinite(arguments.ldiff) or arguments.ldiff < 0:
         parser.error("--ldiff must be a nonnegative finite number")
+    if arguments.merge_radius < 0:
+        parser.error("--merge-radius must be nonnegative")
     if not math.isfinite(arguments.penalty) or arguments.penalty < 0:
         parser.error("--penalty must be a nonnegative finite number")
     if arguments.pseudocount is not None and (
@@ -223,6 +232,12 @@ def _call_tree_mode(
         scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
         LOG.debug("Selecting candidate pairs on %s", name)
         minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
+        minima = merge_close_boundaries(
+            scores,
+            minima,
+            arguments.lsize,
+            arguments.merge_radius,
+        )
         pairs = build_candidate_pairs(
             minima,
             chromosome.info.n_bins,
@@ -265,6 +280,12 @@ def _call_overlap_mode(
         scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
         LOG.debug("Selecting candidate pairs on %s", name)
         minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
+        minima = merge_close_boundaries(
+            scores,
+            minima,
+            arguments.lsize,
+            arguments.merge_radius,
+        )
         pairs_by_scale = build_pairs_by_scale(
             minima,
             chromosome.info.n_bins,

@@ -88,15 +88,11 @@ def _boundary_scores_kernel(
 
 
 @njit(cache=True)
-def _scale_minima_kernel(
-    scores: np.ndarray,
-    lsize: int,
-    ldiff: float,
-) -> np.ndarray:
+def _scale_sigmas_kernel(scores: np.ndarray) -> np.ndarray:
     n_bins, n_scales = scores.shape
-    minima = np.zeros((n_bins, n_scales), dtype=np.bool_)
+    sigmas = np.zeros(n_scales, dtype=np.float64)
     if n_bins < 3:
-        return minima
+        return sigmas
 
     difference_count = n_bins - 2
     for scale_index in range(n_scales):
@@ -110,7 +106,24 @@ def _scale_minima_kernel(
         variance = total_sq / difference_count - mean * mean
         if variance < 0.0:
             variance = 0.0
-        sigma = np.sqrt(variance)
+        sigmas[scale_index] = np.sqrt(variance)
+    return sigmas
+
+
+@njit(cache=True)
+def _scale_minima_kernel(
+    scores: np.ndarray,
+    lsize: int,
+    ldiff: float,
+) -> np.ndarray:
+    n_bins, n_scales = scores.shape
+    minima = np.zeros((n_bins, n_scales), dtype=np.bool_)
+    if n_bins < 3:
+        return minima
+
+    sigmas = _scale_sigmas_kernel(scores)
+    for scale_index in range(n_scales):
+        sigma = sigmas[scale_index]
         if sigma == 0.0:
             continue
         threshold = ldiff * sigma
@@ -184,6 +197,82 @@ def find_scale_minima(
         int(lsize),
         float(ldiff),
     )
+
+
+def merge_close_boundaries(
+    scores: np.ndarray,
+    minima: np.ndarray,
+    lsize: int,
+    radius: int,
+) -> np.ndarray:
+    """Merge nearby boundary minima across scales into representative bins.
+
+    Candidates are prioritized by the number of scales where the bin is a
+    minimum, then by maximum normalized prominence. A candidate within
+    `radius` bins of an already selected representative is suppressed and its
+    minimum flags are transferred to the nearest representative.
+
+    Args:
+        scores: 2D array with shape `(n_bins, max_size)`.
+        minima: Boolean local-minima array with the same shape as `scores`.
+        lsize: Neighborhood half-width used for prominence.
+        radius: Maximum bin distance at which two boundaries are merged.
+
+    Returns:
+        Boolean minima array with the same shape as `minima`.
+    """
+    if scores.ndim != 2 or minima.ndim != 2:
+        raise ValueError("scores and minima must be 2D arrays")
+    if scores.shape != minima.shape:
+        raise ValueError("scores and minima must have the same shape")
+
+    merged = np.array(minima, dtype=np.bool_, copy=True)
+    if radius <= 0 or not np.any(merged):
+        return merged
+
+    n_bins = scores.shape[0]
+    if n_bins < 3:
+        return merged
+
+    sigmas = _scale_sigmas_kernel(np.ascontiguousarray(scores, dtype=np.float64))
+    candidates: list[tuple[int, float, int]] = []
+    for boundary in np.flatnonzero(np.any(merged, axis=1)):
+        boundary_int = int(boundary)
+        support = int(np.count_nonzero(merged[boundary_int]))
+        low = max(1, boundary_int - lsize)
+        high = min(n_bins - 2, boundary_int + lsize)
+        max_prominence = 0.0
+        for scale_index in np.flatnonzero(merged[boundary_int]):
+            sigma = float(sigmas[int(scale_index)])
+            if sigma <= 0.0:
+                continue
+            neighborhood_max = float(np.max(scores[low : high + 1, int(scale_index)]))
+            prominence = (
+                neighborhood_max - float(scores[boundary_int, int(scale_index)])
+            ) / sigma
+            if prominence > max_prominence:
+                max_prominence = prominence
+        candidates.append((-support, -max_prominence, boundary_int))
+
+    candidates.sort()
+    selected: list[tuple[int, int]] = []
+    suppressed: list[int] = []
+    for _, _, boundary in candidates:
+        if any(abs(boundary - representative) <= radius for representative, _ in selected):
+            suppressed.append(boundary)
+        else:
+            selected.append((boundary, len(selected)))
+
+    for boundary in suppressed:
+        representative, _ = min(
+            selected,
+            key=lambda item: (abs(boundary - item[0]), item[1]),
+        )
+        for scale_index in np.flatnonzero(minima[boundary]):
+            merged[representative, int(scale_index)] = True
+        merged[boundary, :] = False
+
+    return merged
 
 
 def scale_boundaries(minima: np.ndarray, scale_index: int, n_bins: int) -> list[int]:

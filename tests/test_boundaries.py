@@ -8,6 +8,7 @@ from grasstad.boundaries import (
     build_pairs_by_scale,
     compute_boundary_scores,
     find_scale_minima,
+    merge_close_boundaries,
     pairs_for_scale,
     scale_boundaries,
 )
@@ -166,6 +167,87 @@ def test_numba_scale_minima_matches_reference() -> None:
     minima = find_scale_minima(scores, lsize=3, ldiff=1.5)
     expected = reference_scale_minima(scores, lsize=3, ldiff=1.5)
     assert np.array_equal(minima, expected)
+
+
+def test_merge_close_boundaries_prefers_support_then_prominence() -> None:
+    scores = np.tile(np.arange(9, dtype=np.float64)[:, None], (1, 2))
+    scores[2, 0] = 2.0
+    scores[4, 0] = 2.0
+    scores[2, 1] = 0.0
+    scores[4, 1] = 2.0
+    minima = np.zeros_like(scores, dtype=bool)
+    minima[2, 0] = True
+    minima[4, 0] = True
+    minima[2, 1] = True
+
+    merged = merge_close_boundaries(scores, minima, lsize=2, radius=2)
+
+    assert not merged[4].any()
+    assert merged[2, 0]
+    assert merged[2, 1]
+
+    single_support = np.zeros_like(scores, dtype=bool)
+    single_support[2, 0] = True
+    single_support[4, 0] = True
+    prominence_scores = np.full_like(scores, 10.0)
+    prominence_scores[2, 0] = 5.0
+    prominence_scores[4, 0] = 1.0
+    prominence_scores[:, 1] = np.arange(9, dtype=np.float64)
+
+    promoted = merge_close_boundaries(prominence_scores, single_support, lsize=2, radius=2)
+
+    assert promoted[4, 0]
+    assert not promoted[2, 0]
+
+
+def test_merge_close_boundaries_transfers_flags_to_nearest_representative() -> None:
+    scores = np.tile(np.arange(12, dtype=np.float64)[:, None], (1, 2))
+    minima = np.zeros((12, 2), dtype=bool)
+    minima[5, 0] = True
+    minima[7, 0] = True
+    minima[3, 1] = True
+    minima[7, 1] = True
+
+    merged = merge_close_boundaries(scores, minima, lsize=2, radius=2)
+
+    assert merged[7, 0]
+    assert merged[7, 1]
+    assert merged[3, 1]
+    assert not merged[5].any()
+    assert not merged[3, 0]
+
+
+def test_merge_close_boundaries_radius_boundary_and_disable() -> None:
+    scores = np.tile(np.arange(10, dtype=np.float64)[:, None], (1, 1))
+    minima = np.zeros((10, 1), dtype=bool)
+    minima[2, 0] = True
+    minima[5, 0] = True
+
+    kept = merge_close_boundaries(scores, minima, lsize=2, radius=2)
+    assert kept[2, 0] and kept[5, 0]
+
+    merged = merge_close_boundaries(scores, minima, lsize=2, radius=3)
+    assert merged[2, 0]
+    assert not merged[5, 0]
+
+    disabled = merge_close_boundaries(scores, minima, lsize=2, radius=0)
+    assert np.array_equal(disabled, minima)
+    assert disabled is not minima
+
+
+def test_merge_close_boundaries_handles_small_and_empty_inputs() -> None:
+    scores = np.zeros((2, 2), dtype=np.float64)
+    minima = np.zeros((2, 2), dtype=bool)
+
+    merged = merge_close_boundaries(scores, minima, lsize=1, radius=3)
+
+    assert merged.shape == minima.shape
+    assert not np.any(merged)
+
+    with pytest.raises(ValueError, match="same shape"):
+        merge_close_boundaries(np.zeros((3, 1)), np.zeros((4, 1), dtype=bool), 1, 1)
+    with pytest.raises(ValueError, match="2D"):
+        merge_close_boundaries(np.zeros(3), np.zeros(3, dtype=bool), 1, 1)
 
 
 def test_small_chromosome_cases() -> None:

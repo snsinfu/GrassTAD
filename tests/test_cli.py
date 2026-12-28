@@ -51,6 +51,7 @@ def test_parser_defaults() -> None:
     assert arguments.mode == "tree"
     assert arguments.min_size == 3
     assert arguments.max_size == 200
+    assert arguments.merge_radius == 5
     assert arguments.output == "-"
     assert arguments.metadata == "none"
 
@@ -443,6 +444,8 @@ def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
 
     with pytest.raises(SystemExit):
         main([str(path), "--min-size", "5", "--max-size", "3"])
+    with pytest.raises(SystemExit):
+        main([str(path), "--merge-radius", "-1"])
 
     assert main([str(path), "--chroms", "chrX", "--no-balance"]) == 1
     stderr = capsys.readouterr().err
