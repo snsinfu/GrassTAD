@@ -292,7 +292,7 @@ increasing order of length:
 
 Only valid intervals within the size limit are stored. The hierarchy is the
 nested forest of emitted intervals. Each emitted TAD records its parent, or has
-no parent when it is a root. `tad_level` is 0 for roots and increases by one for
+no parent when it is a root. `tad_level` is 1 for roots and increases by one for
 each nesting level.
 
 ## 5. Flat overlap mode
@@ -323,7 +323,7 @@ flat_score(a, b) = block_mean(a, b) - max(left_flank_mean, right_flank_mean) - p
 Union the selected intervals across all scales and deduplicate exact
 `(chrom, start_bin, end_bin)` intervals by keeping the highest-scoring record.
 Partial overlaps and containment are retained. Every emitted domain has
-`parent_id = NA` and `tad_level = 0`. Because no hierarchy is built in this
+`parent_id = NA` and `tad_level = 1`. Because no hierarchy is built in this
 mode, `tad_mean` is the full block mean and does not exclude other domains.
 
 ## 6. Output conventions
@@ -331,25 +331,29 @@ mode, `tad_mean` is the full block mean and does not exclude other domains.
 Output columns are:
 
 ```text
-chrom	start	end	start_bin	end_bin	start_bin_global	end_bin_global	tad_id	parent_id	tad_level	tad_mean	tad_score
+chrom	start	end	start_bin	end_bin	start_bin_local	end_bin_local	tad_id	parent_id	tad_level	tad_mean	tad_score
 ```
 
 - `chrom`: chromosome name.
 - `start`, `end`: integer, 0-based, half-open bp coordinates; the midpoint
   conversion is described below.
-- `start_bin`, `end_bin`: chrom-local, 0-based, inclusive bin indices.
-- `start_bin_global`, `end_bin_global`: cooler global bin indices.
+- `start_bin`, `end_bin`: 0-based, inclusive global cooler bin indices.
+- `start_bin_local`, `end_bin_local`: 0-based, inclusive chromosome-local bin
+  indices.
 - `tad_id`: unique integer across the output.
 - `parent_id`: parent `tad_id` in tree mode; `NA` for roots and in overlap mode.
-- `tad_level`: 0 for roots; 0 for all domains in overlap mode.
+- `tad_level`: 1 for roots; increases by one per nesting level.
 - `tad_mean`: exclusive mean log2(O/E); full block mean in overlap mode.
 - `tad_score`: own score from the threshold rule; independent interval score in
   overlap mode.
 
 Using full bin boundaries would make adjacent domains that share a boundary
 bin appear to overlap; that is a coordinate artifact, not a biological overlap.
-GrassTAD therefore uses boundary-bin midpoints. For an interior domain with
-inclusive bins `[a, b]`:
+GrassTAD therefore uses boundary-bin midpoints. Adding the chromosome offset to local bin indices
+with chromosome offsets gives global cooler bin indices. Local indices are
+reported separately because the midpoint `start` and the chromosome-end clamp
+on `end` prevent reliable reconstruction from bp coordinates. For an interior
+domain with inclusive local bins `[a, b]`:
 
 ```text
 start = floor((a + 0.5) * resolution)
