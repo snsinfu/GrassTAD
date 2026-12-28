@@ -440,6 +440,61 @@ def test_overlap_mode_end_to_end(tmp_path: Path) -> None:
     assert len({row[7] for row in rows}) == len(rows)
 
 
+def test_tree_and_overlap_modes_use_merged_boundaries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
+    calls: list[tuple[int, int]] = []
+
+    def suppress_all_boundaries(
+        scores: np.ndarray,
+        minima: np.ndarray,
+        lsize: int,
+        radius: int,
+    ) -> np.ndarray:
+        calls.append((lsize, radius))
+        return np.zeros_like(minima)
+
+    monkeypatch.setattr(
+        "grasstad.cli.merge_close_boundaries",
+        suppress_all_boundaries,
+    )
+
+    for mode in ("tree", "overlap"):
+        output_path = tmp_path / f"{mode}.tsv"
+        assert (
+            main(
+                [
+                    str(path),
+                    "--mode",
+                    mode,
+                    "--no-balance",
+                    "--min-size",
+                    "3",
+                    "--max-size",
+                    "8",
+                    "--lsize",
+                    "2",
+                    "--ldiff",
+                    "1.0",
+                    "--merge-radius",
+                    "4",
+                    "--penalty",
+                    "0.1",
+                    "-o",
+                    str(output_path),
+                ]
+            )
+            == 0
+        )
+        lines = output_path.read_text().splitlines()
+        assert lines == ["\t".join(HEADER)]
+
+    assert calls == [(2, 4), (2, 4)]
+
+
 def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "matrix.cool"
     write_cooler(path, {"chr1": make_block_counts(8, [(0, 3)])})
