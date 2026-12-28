@@ -33,7 +33,7 @@ from grasstad.metadata import (
 )
 from grasstad.normalize import (
     fill_missing_diagonal_mean,
-    find_uninformative_bins,
+    find_informative_bins,
     normalize_contact_input,
 )
 from grasstad.output import make_record, records_from_forest, write_tsv
@@ -237,7 +237,7 @@ def _call_tree_mode(
             raise ValueError("internal error: chromosome was not normalized")
         LOG.debug("Computing frequency boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
-        informative = ~find_uninformative_bins(chromosome.counts)
+        informative = find_informative_bins(chromosome.counts)
         frequency = fill_missing_diagonal_mean(chromosome.counts)
         frequency_prefix = BandedPrefix.from_banded(frequency)
         scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
@@ -292,7 +292,7 @@ def _call_overlap_mode(
             raise ValueError("internal error: chromosome was not normalized")
         LOG.debug("Computing frequency boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
-        informative = ~find_uninformative_bins(chromosome.counts)
+        informative = find_informative_bins(chromosome.counts)
         frequency = fill_missing_diagonal_mean(chromosome.counts)
         frequency_prefix = BandedPrefix.from_banded(frequency)
         scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
