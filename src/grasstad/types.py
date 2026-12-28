@@ -41,3 +41,19 @@ class TadNode:
     mean: float
     score: float
     children: list[TadNode] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class DomainRecord:
+    chrom: str
+    start: int
+    end: int
+    start_bin: int
+    end_bin: int
+    start_bin_global: int
+    end_bin_global: int
+    tad_id: int
+    parent_id: int | None
+    tad_level: int
+    tad_mean: float
+    tad_score: float
