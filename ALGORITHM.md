@@ -1,15 +1,16 @@
 # GrassTAD algorithm
 
-This document describes the TAD calling algorithm implemented by GrassTAD. All
-scores and means are expressed in log2(O/E) units.
+This document describes the TAD calling algorithm implemented by GrassTAD.
 
 GrassTAD follows the OnTAD approach: it detects candidate boundaries by sweeping
 a TopDom-style block-average statistic over window sizes, pairs candidate
 boundaries with dynamic programming, and deconvolves nested TAD signals. The
 main differences from OnTAD are:
 
-- Distance normalization uses an explicit expected `P(s)` curve and a
-  log2(O/E) transform with defined pseudocount and missing-value behavior.
+- Nearby boundary minima are merged across scales before candidate boundaries
+  are paired.
+- DP scoring uses a log2(O/E) transformed contact matrix with defined
+  missing-value behavior.
 - A parent TAD is accepted based on its own exclusive score, not on a total
   score that includes its children.
 - Matrix storage and dynamic programming are restricted to a diagonal band to
@@ -65,9 +66,9 @@ normalized value at that distance is neutral zero.
 
 ### 2.3 Pseudocount and log2(O/E)
 
-Let `alpha` be the pseudocount. By default `alpha` is the minimum positive
-finite count among the selected input bands. A user-supplied pseudocount
-overrides it. If no positive count exists, `alpha = 1`.
+Let `alpha` be the pseudocount. By default `alpha` is the 0.1% quantile of
+positive finite counts across the selected input bands. A user-supplied
+pseudocount overrides it. If no positive count exists, `alpha = 1`.
 
 For each valid observed value:
 
@@ -84,7 +85,20 @@ formula with `obs[i, j] = 0`.
 This stage follows OnTAD's multiscale sweep of the TopDom-style boundary
 statistic.
 
-### 3.1 Multi-scale boundary statistic
+### 3.1 Boundary frequency matrix
+
+Let `F` be the selected observed count matrix: balanced counts when balancing
+is enabled, raw counts otherwise. A non-finite balanced value on diagonal `d`
+is replaced by the mean of the finite values on the same valid portion of
+diagonal `d`. If a diagonal has no finite value, its missing values become `0`.
+Sparse absent entries are real zero counts and stay zero. Only valid cells
+with `i + d < L` belong to diagonal `d`; band padding beyond the chromosome is
+ignored.
+
+The log2(O/E) matrix `Y` from section 2 is used by the subsequent DP (sections
+4 and 5).
+
+### 3.2 Multi-scale boundary statistic
 
 For a window of half-width `w` (`1 <= w <= max_size`) and a boundary bin `i`,
 define the left and right half-widths clamped by chromosome edges:
@@ -97,7 +111,7 @@ w_R = min(L - i, w)
 The boundary statistic is the average of the block spanning the boundary:
 
 ```text
-S_w(i) = mean of Y[r, c]
+S_w(i) = mean of F[r, c]
          for r in [i - w_L, i - 1]
          and c in [i, i + w_R - 1]
 ```
@@ -106,7 +120,7 @@ Truncating `w_L` and `w_R` at chromosome edges handles short edge windows.
 Small values of `S_w(i)` indicate strong separation between the left and right
 flanks and therefore candidate boundaries.
 
-### 3.2 Local minima
+### 3.3 Local minima
 
 For each window `w` and internal boundary `i` (`1 <= i <= L - 2`), let `N(i)` be
 the window around `i` with half-width `lsize`, clamped to the chromosome:
@@ -133,10 +147,36 @@ If `sigma_w == 0`, no internal minima are found for that window.
 
 Chromosome endpoint bins `0` and `L - 1` are always candidate boundaries.
 
-### 3.3 Candidate boundary pairs
+### 3.4 Cross-scale boundary merging
 
-The union of local minima over all windows gives the candidate boundary set.
-For each window `w` separately:
+Nearby boundary minima from different scales are merged into representatives
+before candidate-pair construction.
+
+For each unique internal bin that is a minimum at one or more scales:
+
+```text
+support(i) = number of scales where i is a local minimum
+prominence_w(i) = (max_{k in N(i)} S_w(k) - S_w(i)) / sigma_w
+max_prominence(i) = max prominence_w(i) over scales where i is a minimum
+```
+
+Candidates are ordered by descending `support`, then descending
+`max_prominence`, then ascending bin index. Walking this order, a candidate is
+suppressed when it is within merge radius `R` bins of an already selected
+representative; otherwise it is selected. Suppressed minima transfer their
+flags to the nearest selected representative, with ties favoring the
+higher-priority representative. The suppressed bin's own flags are cleared.
+The default radius is `R = 5`; `R = 0` disables merging.
+
+Merging is cross-scale, so a boundary supported by several scales can replace
+nearby one-scale minima. With `lsize = 5` and `R = 5`, selected representative
+bins are at least 6 bins apart, matching OnTAD's within-scale minimum spacing.
+
+### 3.5 Candidate boundary pairs
+
+The union of merged local minima over all windows gives the candidate boundary
+set. Endpoint bins `0` and `L - 1` are added to every scale. For each window
+`w` separately:
 
 1. Sort its local minima.
 2. Mark pairs of local minima whose rank difference is at most 5, following
@@ -153,9 +193,10 @@ min_size <= b - a + 1 <= max_size
 
 ## 4. Forest DP and boundary pairing
 
-This stage follows OnTAD's interval scoring and dynamic programming, with one
-change in parent acceptance: the parent threshold uses the parent's own score
-instead of a total score that includes child scores.
+This stage follows OnTAD's interval scoring and dynamic programming on the
+log2(O/E) matrix `Y`, with one change in parent acceptance: the parent
+threshold uses the parent's own score instead of a total score that includes
+child scores.
 
 ### 4.1 Exclusive mean and interval score
 
@@ -227,16 +268,17 @@ domains without a parent-child hierarchy.
 
 For each window scale `w` in `1, ..., max_size`:
 
-1. Use that scale's local minima plus chromosome endpoints as boundary candidates.
+1. Use that scale's merged local minima plus chromosome endpoints as boundary
+   candidates.
 2. Use that scale's marked boundary pairs, filtered by the size range.
-3. Score each candidate interval independently:
+3. Score each candidate interval independently on the log2(O/E) matrix `Y`:
 
 ```text
 flat_score(a, b) = block_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
 ```
 
-   Here `block_mean(a, b)` is the mean over the full diagonal block `[a, b]`;
-   no child blocks are excluded.
+   Here `block_mean(a, b)` is the mean of `Y` over the full diagonal block
+   `[a, b]`; no child blocks are excluded.
 
 4. Run a flat segmentation DP over that scale's candidate boundaries that
    selects positive-score domains in increasing order, allows gaps, and allows
