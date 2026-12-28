@@ -32,3 +32,12 @@ class ContactInput:
     balanced: bool
     weight_name: str | None
     chromosomes: list[ChromosomeData] = field(default_factory=list)
+
+
+@dataclass
+class TadNode:
+    start_bin: int
+    end_bin: int
+    mean: float
+    score: float
+    children: list[TadNode] = field(default_factory=list)
