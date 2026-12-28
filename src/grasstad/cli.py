@@ -123,8 +123,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--penalty",
         type=float,
-        default=0.1,
-        help="TAD penalty in log2(O/E) units. Default: 0.1.",
+        default=0.24,
+        help="TAD penalty in log2(O/E) units. Default: 0.24.",
     )
     parser.add_argument(
         "--pseudocount",
