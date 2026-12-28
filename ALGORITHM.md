@@ -95,41 +95,54 @@ Sparse absent entries are real zero counts and stay zero. Only valid cells
 with `i + d < L` belong to diagonal `d`; band padding beyond the chromosome is
 ignored.
 
+Before missing-value filling, identify uninformative bins from the selected
+count band. A bin is uninformative when neither its band row nor its band
+column contains a finite nonzero value within the valid portion of the band.
+Such bins are excluded from boundary-candidate detection and from boundary
+statistics. Chromosome endpoint bins `0` and `L - 1` remain unconditional
+boundary candidates.
+
 The log2(O/E) matrix `Y` from section 2 is used by the subsequent DP (sections
 4 and 5).
 
 ### 3.2 Multi-scale boundary statistic
 
-For a window of half-width `w` (`1 <= w <= max_size`) and a boundary bin `i`,
-define the left and right half-widths clamped by chromosome edges:
+For a window of half-width `w` (`1 <= w <= max_size`) and an internal boundary
+bin `i` (`1 <= i <= L - 2`), define the left and right half-widths clamped by
+chromosome edges:
 
 ```text
 w_L = min(i, w)
-w_R = min(L - i, w)
+w_R = min(L - 1 - i, w)
 ```
 
-The boundary statistic is the average of the block spanning the boundary:
+The boundary statistic is the average of the block spanning the boundary,
+excluding the boundary bin itself from both flanks:
 
 ```text
 S_w(i) = mean of F[r, c]
          for r in [i - w_L, i - 1]
-         and c in [i, i + w_R - 1]
+         and c in [i + 1, i + w_R]
 ```
 
-Truncating `w_L` and `w_R` at chromosome edges handles short edge windows.
-Small values of `S_w(i)` indicate strong separation between the left and right
-flanks and therefore candidate boundaries.
+The block is divided by its actual area `w_L * w_R`. Truncating `w_L` and
+`w_R` at chromosome edges handles short edge windows. Small values of
+`S_w(i)` indicate strong separation between the left and right flanks and
+therefore candidate boundaries. Endpoint bins `0` and `L - 1` have zero
+scores.
 
 ### 3.3 Local minima
 
-For each window `w` and internal boundary `i` (`1 <= i <= L - 2`), let `N(i)` be
-the window around `i` with half-width `lsize`, clamped to the chromosome:
+When every bin is informative, the candidate boundary axis contains all
+internal bins `1 <= i <= L - 2`. Define the neighborhood around `i` with
+half-width `lsize` as:
 
 ```text
 N(i) = {k : max(1, i - lsize) <= k <= min(L - 2, i + lsize)}
 ```
 
-A boundary `i` is a local minimum when it is a strict, prominent minimum in `N(i)`:
+A boundary `i` is a local minimum when it is a strict, prominent minimum in
+`N(i)`:
 
 ```text
 1. S_w(i) < S_w(k)   for all k in N(i), k != i
@@ -137,28 +150,51 @@ A boundary `i` is a local minimum when it is a strict, prominent minimum in `N(i
 ```
 
 Here `sigma_w` is the standard deviation of the first differences
-`D_w(i) = S_w(i + 1) - S_w(i)` along the boundary axis:
+`D_w(i) = S_w(i + 1) - S_w(i)` along the internal boundary axis. If
+`sigma_w == 0`, no internal minima are found for that window.
+
+Uninformative bins are excluded as candidate positions from the boundary
+axis: they are not included when estimating `sigma_w` and cannot be local
+minima. Their contacts still enter `S_w` at other bins as ordinary matrix
+entries. Precisely, let
 
 ```text
-sigma_w = sqrt(mean((D_w - mean(D_w))^2))
+B = [i : 1 <= i <= L - 2 and bin i is informative]
 ```
 
-If `sigma_w == 0`, no internal minima are found for that window.
+If `|B| < 2`, no internal minima are found. Otherwise, for each window `w`:
+
+```text
+D_w(j) = S_w(B[j]) - S_w(B[j - 1])   for j = 1, ..., |B| - 1
+sigma_w = sqrt(mean((D_w - mean(D_w))^2))
+N(j) = {k : max(0, j - lsize) <= k <= min(|B| - 1, j + lsize)}
+```
+
+and `B[j]` is a local minimum when:
+
+```text
+1. S_w(B[j]) < S_w(B[k])   for all k in N(j), k != j
+2. max_{k in N(j)} S_w(B[k]) - S_w(B[j]) >= ldiff * sigma_w
+```
 
 Chromosome endpoint bins `0` and `L - 1` are always candidate boundaries.
 
 ### 3.4 Cross-scale boundary merging
 
 Nearby boundary minima from different scales are merged into representatives
-before candidate-pair construction.
+before candidate-pair construction. Merging uses the same eligible boundary
+list `B` and scale standard deviations `sigma_w` as local-minimum detection.
 
 For each unique internal bin that is a minimum at one or more scales:
 
 ```text
 support(i) = number of scales where i is a local minimum
-prominence_w(i) = (max_{k in N(i)} S_w(k) - S_w(i)) / sigma_w
+prominence_w(i) = (max_{k in N(j_i)} S_w(B[k]) - S_w(i)) / sigma_w
 max_prominence(i) = max prominence_w(i) over scales where i is a minimum
 ```
+
+Here `j_i` is the rank of bin `i` in `B`, and `N(j_i)` is its rank
+neighborhood.
 
 Candidates are ordered by descending `support`, then descending
 `max_prominence`, then ascending bin index. Walking this order, a candidate is
