@@ -8,6 +8,7 @@ from typing import Literal
 
 from grasstad.boundaries import (
     build_candidate_pairs,
+    build_pairs_by_scale,
     compute_boundary_scores,
     find_scale_minima,
 )
@@ -15,7 +16,8 @@ from grasstad.dp import call_forest
 from grasstad.inputs import load_cooler
 from grasstad.matrix import BandedPrefix
 from grasstad.normalize import normalize_contact_input
-from grasstad.output import records_from_forest, write_tsv
+from grasstad.output import make_record, records_from_forest, write_tsv
+from grasstad.overlap import call_overlap
 from grasstad.types import ContactInput, DomainRecord
 
 OrganizationMode = Literal["tree", "overlap"]
@@ -164,6 +166,46 @@ def _call_tree_mode(
     return records
 
 
+def _call_overlap_mode(
+    contact_input: ContactInput, arguments: argparse.Namespace
+) -> list[DomainRecord]:
+    records: list[DomainRecord] = []
+    next_tad_id = 1
+    for chromosome in contact_input.chromosomes:
+        log_oe = chromosome.log_oe
+        if log_oe is None:
+            raise ValueError("internal error: chromosome was not normalized")
+        prefix = BandedPrefix.from_banded(log_oe)
+        scores = compute_boundary_scores(log_oe, prefix, arguments.max_size)
+        minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
+        pairs_by_scale = build_pairs_by_scale(
+            minima,
+            chromosome.info.n_bins,
+            arguments.min_size,
+            arguments.max_size,
+        )
+        domains = call_overlap(
+            prefix,
+            pairs_by_scale,
+            penalty=arguments.penalty,
+        )
+        for domain in domains:
+            records.append(
+                make_record(
+                    chromosome.info,
+                    start_bin=domain.start_bin,
+                    end_bin=domain.end_bin,
+                    tad_id=next_tad_id,
+                    parent_id=None,
+                    tad_level=0,
+                    tad_mean=domain.mean,
+                    tad_score=domain.score,
+                )
+            )
+            next_tad_id += 1
+    return records
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
@@ -179,9 +221,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             band_width=2 * arguments.max_size,
         )
         normalize_contact_input(contact_input, pseudocount=arguments.pseudocount)
-        if arguments.mode != "tree":
-            raise ValueError("--mode overlap is not implemented yet")
-        records = _call_tree_mode(contact_input, arguments)
+        if arguments.mode == "tree":
+            records = _call_tree_mode(contact_input, arguments)
+        else:
+            records = _call_overlap_mode(contact_input, arguments)
         write_tsv(records, arguments.output)
     except (FileNotFoundError, OSError, ValueError) as exc:
         print(f"grasstad: error: {exc}", file=sys.stderr)

@@ -136,6 +136,43 @@ def test_tree_mode_multiple_chromosomes_and_filter(tmp_path: Path) -> None:
     assert {row[0] for row in filtered_rows} == {"chr2"}
 
 
+def test_overlap_mode_end_to_end(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    counts = make_block_counts(12, [(0, 5), (3, 9)])
+    write_cooler(path, {"chr1": counts})
+    output_path = tmp_path / "overlap.tsv"
+
+    exit_code = main(
+        [
+            str(path),
+            "--mode",
+            "overlap",
+            "--no-balance",
+            "--min-size",
+            "3",
+            "--max-size",
+            "10",
+            "--lsize",
+            "2",
+            "--ldiff",
+            "1.0",
+            "--penalty",
+            "0.1",
+            "-o",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    lines = output_path.read_text().splitlines()
+    assert lines[0].split("\t") == list(HEADER)
+    rows = [line.split("\t") for line in lines[1:]]
+    assert rows
+    assert all(row[8] == "NA" for row in rows)
+    assert all(row[9] == "0" for row in rows)
+    assert len({row[7] for row in rows}) == len(rows)
+
+
 def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "matrix.cool"
     write_cooler(path, {"chr1": make_block_counts(8, [(0, 3)])})
