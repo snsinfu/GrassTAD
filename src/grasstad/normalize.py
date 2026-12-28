@@ -31,6 +31,35 @@ def compute_default_pseudocount(contact_input: ContactInput) -> float:
     return float(np.quantile(combined, DEFAULT_PSEUDOCOUNT_QUANTILE))
 
 
+def find_uninformative_bins(counts: BandedMatrix) -> np.ndarray:
+    """Mark bins with no finite nonzero observation in the contact band.
+
+    Both the row and column of each band entry are considered because the
+    matrix is stored as an upper-triangular band. Padding beyond the chromosome
+    boundary is ignored.
+
+    Args:
+        counts: Observed contact band for one chromosome.
+
+    Returns:
+        Boolean array of length `counts.n_bins`; `True` marks an
+        uninformative bin.
+    """
+    informative = np.zeros(counts.n_bins, dtype=bool)
+    for distance in range(counts.band_width + 1):
+        valid_rows = counts.n_bins - distance
+        if valid_rows <= 0:
+            break
+        column = counts.values[:valid_rows, distance]
+        nonzero = np.isfinite(column) & (column != 0)
+        rows = np.flatnonzero(nonzero)
+        if rows.size == 0:
+            continue
+        informative[rows] = True
+        informative[rows + distance] = True
+    return ~informative
+
+
 def fill_missing_diagonal_mean(counts: BandedMatrix) -> BandedMatrix:
     """Replace non-finite counts with the finite mean of each distance diagonal."""
     values = np.array(counts.values, dtype=np.float64, copy=True)

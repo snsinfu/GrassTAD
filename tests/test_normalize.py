@@ -11,6 +11,7 @@ from grasstad.matrix import BandedMatrix
 from grasstad.normalize import (
     compute_default_pseudocount,
     fill_missing_diagonal_mean,
+    find_uninformative_bins,
     log_oe_from_expected,
     normalize_contact_input,
 )
@@ -89,6 +90,75 @@ def test_pseudocount_override_and_validation(tmp_path: Path) -> None:
     for invalid in (0.0, -1.0, np.nan, np.inf):
         with pytest.raises(ValueError, match="pseudocount"):
             normalize_contact_input(contact, pseudocount=invalid)
+
+
+def test_find_uninformative_bins_detects_zero_and_nan_bins() -> None:
+    values = np.array(
+        [
+            [1.0, 0.0, 0.0, 2.0, 0.0],
+            [np.nan, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [np.nan, 0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    counts = BandedMatrix(values=values, n_bins=4, band_width=4)
+
+    uninformative = find_uninformative_bins(counts)
+
+    # Bin 0 has a diagonal entry, bin 3 shares (0, 3), and bin 3's NaN
+    # diagonal does not cancel that. Bins 1 and 2 have only zero or non-finite
+    # entries once padding beyond n_bins is ignored.
+    assert uninformative.tolist() == [False, True, True, False]
+
+
+def test_find_uninformative_bins_ignores_band_padding() -> None:
+    values = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 0.0, 7.0],
+        ],
+        dtype=np.float64,
+    )
+    counts = BandedMatrix(values=values, n_bins=3, band_width=2)
+
+    uninformative = find_uninformative_bins(counts)
+
+    # The value 7 at row 2, distance 2 is padding (2 + 2 >= 3) and must not
+    # mark any bin informative.
+    assert uninformative.tolist() == [False, False, True]
+
+
+def test_find_uninformative_bins_uses_column_entries() -> None:
+    values = np.array(
+        [
+            [0.0, 5.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    counts = BandedMatrix(values=values, n_bins=3, band_width=3)
+
+    uninformative = find_uninformative_bins(counts)
+
+    # (0, 1) marks both bin 0 and bin 1 informative through the column side of
+    # bin 1; bin 2 has no finite nonzero entry.
+    assert uninformative.tolist() == [False, False, True]
+
+
+def test_find_uninformative_bins_handles_single_bin() -> None:
+    counts = BandedMatrix(
+        values=np.array([[0.0, 1.0]], dtype=np.float64),
+        n_bins=1,
+        band_width=1,
+    )
+
+    uninformative = find_uninformative_bins(counts)
+
+    assert uninformative.tolist() == [True]
+    assert uninformative.dtype == np.bool_
 
 
 def test_fill_missing_diagonal_mean_uses_valid_diagonal_values() -> None:
