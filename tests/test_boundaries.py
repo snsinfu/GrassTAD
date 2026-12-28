@@ -164,25 +164,36 @@ def test_pairs_for_scale_respects_rank_limit_and_size_range() -> None:
     assert (3, 9) not in pairs
 
 
-def reference_scale_minima(scores: np.ndarray, lsize: int, ldiff: float) -> np.ndarray:
+def reference_scale_minima(
+    scores: np.ndarray,
+    lsize: int,
+    ldiff: float,
+    informative: np.ndarray | None = None,
+) -> np.ndarray:
     n_bins, n_scales = scores.shape
     minima = np.zeros((n_bins, n_scales), dtype=bool)
     if n_bins < 3:
         return minima
+    if informative is None:
+        positions = np.arange(1, n_bins - 1)
+    else:
+        positions = np.flatnonzero(np.asarray(informative, dtype=bool)[1 : n_bins - 1]) + 1
+    if positions.size < 2:
+        return minima
     for scale_index in range(n_scales):
-        column = scores[:, scale_index]
-        sigma = float(np.std(np.diff(column[1:n_bins])))
+        values = scores[positions, scale_index]
+        sigma = float(np.std(np.diff(values)))
         if sigma == 0.0:
             continue
         threshold = ldiff * sigma
-        for boundary in range(1, n_bins - 1):
-            low = max(1, boundary - lsize)
-            high = min(n_bins - 2, boundary + lsize)
-            value = column[boundary]
-            neighbors = np.concatenate((column[low:boundary], column[boundary + 1 : high + 1]))
+        for rank, boundary in enumerate(positions):
+            low = max(0, rank - lsize)
+            high = min(positions.size - 1, rank + lsize)
+            value = values[rank]
+            neighbors = np.concatenate((values[low:rank], values[rank + 1 : high + 1]))
             if neighbors.size == 0 or value >= float(np.min(neighbors)):
                 continue
-            if float(np.max(column[low : high + 1])) - value < threshold:
+            if float(np.max(values[low : high + 1])) - value < threshold:
                 continue
             minima[boundary, scale_index] = True
     return minima
@@ -194,6 +205,45 @@ def test_numba_scale_minima_matches_reference() -> None:
     minima = find_scale_minima(scores, lsize=3, ldiff=1.5)
     expected = reference_scale_minima(scores, lsize=3, ldiff=1.5)
     assert np.array_equal(minima, expected)
+
+
+def test_numba_scale_minima_matches_reference_with_informative_mask() -> None:
+    rng = np.random.default_rng(43)
+    scores = rng.normal(size=(30, 6))
+    informative = rng.random(30) > 0.25
+    minima = find_scale_minima(scores, lsize=3, ldiff=1.5, informative=informative)
+    expected = reference_scale_minima(scores, lsize=3, ldiff=1.5, informative=informative)
+    assert np.array_equal(minima, expected)
+
+
+def test_find_scale_minima_excludes_uninformative_bins_and_sigma() -> None:
+    scores = np.full((12, 1), 10.0, dtype=np.float64)
+    scores[5, 0] = 0.0
+    scores[2, 0] = 1000.0
+    scores[9, 0] = 1000.0
+    informative = np.ones(12, dtype=bool)
+    informative[[2, 9]] = False
+
+    masked = find_scale_minima(scores, lsize=2, ldiff=1.0, informative=informative)
+    unmasked = find_scale_minima(scores, lsize=2, ldiff=1.0)
+
+    assert masked[5, 0]
+    assert not masked[2].any()
+    assert not masked[9].any()
+    assert not unmasked[5, 0]
+
+
+def test_find_scale_minima_validates_informative_mask() -> None:
+    scores = np.zeros((5, 2), dtype=np.float64)
+    with pytest.raises(ValueError, match="length n_bins"):
+        find_scale_minima(scores, lsize=1, ldiff=1.0, informative=np.ones(4, dtype=bool))
+    with pytest.raises(ValueError, match="boolean"):
+        find_scale_minima(
+            scores,
+            lsize=1,
+            ldiff=1.0,
+            informative=np.ones(5, dtype=np.int64),
+        )
 
 
 def test_merge_close_boundaries_prefers_support_then_prominence() -> None:
@@ -262,6 +312,30 @@ def test_merge_close_boundaries_radius_boundary_and_disable() -> None:
     assert disabled is not minima
 
 
+def test_merge_close_boundaries_uses_filtered_prominence() -> None:
+    scores = np.ones((11, 1), dtype=np.float64)
+    scores[8, 0] = 100.0
+    minima = np.zeros((11, 1), dtype=bool)
+    minima[3, 0] = True
+    minima[7, 0] = True
+
+    unmasked = merge_close_boundaries(scores, minima, lsize=2, radius=4)
+    assert unmasked[7, 0]
+    assert not unmasked[3].any()
+
+    informative = np.ones(11, dtype=bool)
+    informative[8] = False
+    masked = merge_close_boundaries(
+        scores,
+        minima,
+        lsize=2,
+        radius=4,
+        informative=informative,
+    )
+    assert masked[3, 0]
+    assert not masked[7].any()
+
+
 def test_merge_close_boundaries_handles_small_and_empty_inputs() -> None:
     scores = np.zeros((2, 2), dtype=np.float64)
     minima = np.zeros((2, 2), dtype=bool)
@@ -275,6 +349,22 @@ def test_merge_close_boundaries_handles_small_and_empty_inputs() -> None:
         merge_close_boundaries(np.zeros((3, 1)), np.zeros((4, 1), dtype=bool), 1, 1)
     with pytest.raises(ValueError, match="2D"):
         merge_close_boundaries(np.zeros(3), np.zeros(3, dtype=bool), 1, 1)
+    with pytest.raises(ValueError, match="length n_bins"):
+        merge_close_boundaries(
+            np.zeros((5, 1)),
+            np.zeros((5, 1), dtype=bool),
+            1,
+            1,
+            informative=np.ones(4, dtype=bool),
+        )
+    with pytest.raises(ValueError, match="boolean"):
+        merge_close_boundaries(
+            np.zeros((5, 1)),
+            np.zeros((5, 1), dtype=bool),
+            1,
+            1,
+            informative=np.ones(5, dtype=np.int64),
+        )
 
 
 def test_small_chromosome_cases() -> None:

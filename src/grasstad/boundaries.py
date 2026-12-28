@@ -87,19 +87,41 @@ def _boundary_scores_kernel(
     return scores
 
 
+def _eligible_positions(
+    n_bins: int,
+    informative: np.ndarray | None,
+) -> np.ndarray:
+    if informative is None:
+        if n_bins <= 2:
+            return np.empty(0, dtype=np.int64)
+        return np.arange(1, n_bins - 1, dtype=np.int64)
+
+    mask = np.asarray(informative)
+    if mask.ndim != 1 or mask.shape[0] != n_bins:
+        raise ValueError("informative must be a 1D array with length n_bins")
+    if mask.dtype != np.bool_:
+        raise ValueError("informative must be a boolean array")
+    if n_bins <= 2:
+        return np.empty(0, dtype=np.int64)
+    return (np.flatnonzero(mask[1 : n_bins - 1]) + 1).astype(np.int64)
+
+
 @njit(cache=True)
-def _scale_sigmas_kernel(scores: np.ndarray) -> np.ndarray:
-    n_bins, n_scales = scores.shape
+def _scale_sigmas_kernel(scores: np.ndarray, positions: np.ndarray) -> np.ndarray:
+    _, n_scales = scores.shape
     sigmas = np.zeros(n_scales, dtype=np.float64)
-    if n_bins < 3:
+    difference_count = positions.size - 1
+    if difference_count < 1:
         return sigmas
 
-    difference_count = n_bins - 2
     for scale_index in range(n_scales):
         total = 0.0
         total_sq = 0.0
         for index in range(difference_count):
-            difference = scores[index + 2, scale_index] - scores[index + 1, scale_index]
+            difference = (
+                scores[positions[index + 1], scale_index]
+                - scores[positions[index], scale_index]
+            )
             total += difference
             total_sq += difference * difference
         mean = total / difference_count
@@ -115,34 +137,38 @@ def _scale_minima_kernel(
     scores: np.ndarray,
     lsize: int,
     ldiff: float,
+    positions: np.ndarray,
 ) -> np.ndarray:
     n_bins, n_scales = scores.shape
     minima = np.zeros((n_bins, n_scales), dtype=np.bool_)
-    if n_bins < 3:
+    n_positions = positions.size
+    if n_positions < 2:
         return minima
 
-    sigmas = _scale_sigmas_kernel(scores)
+    sigmas = _scale_sigmas_kernel(scores, positions)
     for scale_index in range(n_scales):
         sigma = sigmas[scale_index]
         if sigma == 0.0:
             continue
         threshold = ldiff * sigma
 
-        for boundary in range(1, n_bins - 1):
-            low = max(1, boundary - lsize)
-            high = min(n_bins - 2, boundary + lsize)
+        for rank in range(n_positions):
+            boundary = positions[rank]
+            low = max(0, rank - lsize)
+            high = min(n_positions - 1, rank + lsize)
             value = scores[boundary, scale_index]
             strict = True
-            for other in range(low, high + 1):
-                if other != boundary and value >= scores[other, scale_index]:
+            for other_rank in range(low, high + 1):
+                if other_rank != rank and value >= scores[positions[other_rank], scale_index]:
                     strict = False
                     break
             if not strict:
                 continue
             max_value = value
-            for other in range(low, high + 1):
-                if scores[other, scale_index] > max_value:
-                    max_value = scores[other, scale_index]
+            for other_rank in range(low, high + 1):
+                other_value = scores[positions[other_rank], scale_index]
+                if other_value > max_value:
+                    max_value = other_value
             if max_value - value >= threshold:
                 minima[boundary, scale_index] = True
     return minima
@@ -181,24 +207,34 @@ def find_scale_minima(
     scores: np.ndarray,
     lsize: int,
     ldiff: float,
+    informative: np.ndarray | None = None,
 ) -> np.ndarray:
     """Find significant local minima for every window-scale column.
+
+    The standard deviation and local neighborhoods are computed over the
+    ordered list of eligible internal boundary bins. Endpoint bins are never
+    local minima here; they are added separately when building pairs.
 
     Args:
         scores: 2D array with shape `(n_bins, max_size)`, where column
             `window - 1` holds scores for window half-width `window`.
-        lsize: Neighborhood half-width in bins.
+        lsize: Neighborhood half-width in eligible boundary ranks.
         ldiff: Minimum prominence in standard deviations.
+        informative: Optional boolean mask of length `n_bins`; `False` excludes
+            a bin from sigma estimation and local-minimum detection. If omitted,
+            all internal bins are eligible.
 
     Returns:
         Boolean array with shape `(n_bins, max_size)` marking internal local minima.
     """
     if scores.ndim != 2:
         raise ValueError("scores must be a 2D array")
+    positions = _eligible_positions(scores.shape[0], informative)
     return _scale_minima_kernel(
         np.ascontiguousarray(scores, dtype=np.float64),
         int(lsize),
         float(ldiff),
+        positions,
     )
 
 
@@ -207,19 +243,24 @@ def merge_close_boundaries(
     minima: np.ndarray,
     lsize: int,
     radius: int,
+    informative: np.ndarray | None = None,
 ) -> np.ndarray:
     """Merge nearby boundary minima across scales into representative bins.
 
     Candidates are prioritized by the number of scales where the bin is a
     minimum, then by maximum normalized prominence. A candidate within
     `radius` bins of an already selected representative is suppressed and its
-    minimum flags are transferred to the nearest representative.
+    minimum flags are transferred to the nearest representative. Prominence
+    uses the same eligible boundary positions and sigma as local-minimum
+    detection.
 
     Args:
         scores: 2D array with shape `(n_bins, max_size)`.
         minima: Boolean local-minima array with the same shape as `scores`.
-        lsize: Neighborhood half-width used for prominence.
+        lsize: Neighborhood half-width in eligible boundary ranks.
         radius: Maximum bin distance at which two boundaries are merged.
+        informative: Optional boolean mask of length `n_bins`; `False` excludes
+            a bin from the eligible positions used for prominence and sigma.
 
     Returns:
         Boolean minima array with the same shape as `minima`.
@@ -230,28 +271,36 @@ def merge_close_boundaries(
         raise ValueError("scores and minima must have the same shape")
 
     merged = np.array(minima, dtype=np.bool_, copy=True)
-    if radius <= 0 or not np.any(merged):
-        return merged
-
     n_bins = scores.shape[0]
-    if n_bins < 3:
+    positions = _eligible_positions(n_bins, informative)
+    if radius <= 0 or not np.any(merged) or n_bins < 3:
         return merged
 
-    sigmas = _scale_sigmas_kernel(np.ascontiguousarray(scores, dtype=np.float64))
+    scores_array = np.ascontiguousarray(scores, dtype=np.float64)
+    sigmas = _scale_sigmas_kernel(scores_array, positions)
+    rank_of = np.full(n_bins, -1, dtype=np.int64)
+    rank_of[positions] = np.arange(positions.size, dtype=np.int64)
+
     candidates: list[tuple[int, float, int]] = []
-    for boundary in np.flatnonzero(np.any(merged, axis=1)):
+    for boundary in positions:
         boundary_int = int(boundary)
+        if not np.any(merged[boundary_int]):
+            continue
+        rank = int(rank_of[boundary_int])
         support = int(np.count_nonzero(merged[boundary_int]))
-        low = max(1, boundary_int - lsize)
-        high = min(n_bins - 2, boundary_int + lsize)
+        low = max(0, rank - lsize)
+        high = min(positions.size - 1, rank + lsize)
+        neighborhood_positions = positions[low : high + 1]
         max_prominence = 0.0
         for scale_index in np.flatnonzero(merged[boundary_int]):
             sigma = float(sigmas[int(scale_index)])
             if sigma <= 0.0:
                 continue
-            neighborhood_max = float(np.max(scores[low : high + 1, int(scale_index)]))
+            neighborhood_max = float(
+                np.max(scores_array[neighborhood_positions, int(scale_index)])
+            )
             prominence = (
-                neighborhood_max - float(scores[boundary_int, int(scale_index)])
+                neighborhood_max - float(scores_array[boundary_int, int(scale_index)])
             ) / sigma
             if prominence > max_prominence:
                 max_prominence = prominence
