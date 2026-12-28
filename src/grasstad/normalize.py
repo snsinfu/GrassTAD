@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from logging import getLogger
 
 import cooler
 import numpy as np
@@ -9,6 +10,8 @@ from cooltools.api.expected import expected_cis
 
 from grasstad.matrix import BandedMatrix
 from grasstad.types import ContactInput
+
+LOG = getLogger(__name__)
 
 
 def compute_default_pseudocount(contact_input: ContactInput) -> float:
@@ -116,6 +119,8 @@ def normalize_contact_input(
             raise ValueError("pseudocount must be a positive finite number")
         alpha = float(pseudocount)
 
+    LOG.info("Computing expected P(s) for %d chromosome(s)", len(contact_input.chromosomes))
+    LOG.info("Using pseudocount %g", alpha)
     expected_vectors = _expected_vectors(contact_input)
     invalid_distances = 0
     for chromosome, expected in zip(contact_input.chromosomes, expected_vectors, strict=True):
@@ -129,6 +134,7 @@ def normalize_contact_input(
             alpha,
         )
 
+    LOG.debug("Expected P(s) missing or nonpositive at %d distance(s)", invalid_distances)
     if invalid_distances:
         warnings.warn(
             "expected P(s) is missing or nonpositive at "
@@ -136,4 +142,5 @@ def normalize_contact_input(
             UserWarning,
             stacklevel=2,
         )
+    LOG.info("Computed log2(O/E) for %d chromosome(s)", len(contact_input.chromosomes))
     return alpha

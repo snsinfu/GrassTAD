@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 from collections.abc import Sequence
+from logging import INFO, Formatter, StreamHandler, getLogger
 from typing import Literal
 
 from grasstad.boundaries import (
@@ -23,6 +24,20 @@ from grasstad.overlap import call_overlap
 from grasstad.types import ContactInput, DomainRecord
 
 OrganizationMode = Literal["tree", "overlap"]
+
+LOG = getLogger(__name__)
+LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def configure_logging() -> None:
+    formatter = Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+    root_logger = getLogger()
+    if not root_logger.handlers:
+        root_logger.addHandler(StreamHandler(sys.stderr))
+    for handler in root_logger.handlers:
+        handler.setFormatter(formatter)
+    root_logger.setLevel(INFO)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -140,11 +155,15 @@ def _call_tree_mode(
     records: list[DomainRecord] = []
     next_tad_id = 1
     for chromosome in contact_input.chromosomes:
+        name = chromosome.info.name
+        LOG.info("Calling tree TADs on %s (%d bins)", name, chromosome.info.n_bins)
         log_oe = chromosome.log_oe
         if log_oe is None:
             raise ValueError("internal error: chromosome was not normalized")
+        LOG.debug("Computing boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
         scores = compute_boundary_scores(log_oe, prefix, arguments.max_size)
+        LOG.debug("Selecting candidate pairs on %s", name)
         minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
         pairs = build_candidate_pairs(
             minima,
@@ -152,6 +171,7 @@ def _call_tree_mode(
             arguments.min_size,
             arguments.max_size,
         )
+        LOG.debug("Calling TAD forest on %s", name)
         roots = call_forest(
             log_oe,
             prefix,
@@ -164,6 +184,7 @@ def _call_tree_mode(
             roots,
             first_tad_id=next_tad_id,
         )
+        LOG.info("Called %d TADs on %s", len(chromosome_records), name)
         records.extend(chromosome_records)
     return records
 
@@ -174,11 +195,15 @@ def _call_overlap_mode(
     records: list[DomainRecord] = []
     next_tad_id = 1
     for chromosome in contact_input.chromosomes:
+        name = chromosome.info.name
+        LOG.info("Calling overlap TADs on %s (%d bins)", name, chromosome.info.n_bins)
         log_oe = chromosome.log_oe
         if log_oe is None:
             raise ValueError("internal error: chromosome was not normalized")
+        LOG.debug("Computing boundary scores on %s", name)
         prefix = BandedPrefix.from_banded(log_oe)
         scores = compute_boundary_scores(log_oe, prefix, arguments.max_size)
+        LOG.debug("Selecting candidate pairs on %s", name)
         minima = find_scale_minima(scores, arguments.lsize, arguments.ldiff)
         pairs_by_scale = build_pairs_by_scale(
             minima,
@@ -186,11 +211,13 @@ def _call_overlap_mode(
             arguments.min_size,
             arguments.max_size,
         )
+        LOG.debug("Calling overlapping domains on %s", name)
         domains = call_overlap(
             prefix,
             pairs_by_scale,
             penalty=arguments.penalty,
         )
+        LOG.info("Called %d overlapping TADs on %s", len(domains), name)
         for domain in domains:
             records.append(
                 make_record(
@@ -209,10 +236,12 @@ def _call_overlap_mode(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    configure_logging()
     parser = build_parser()
     arguments = parser.parse_args(argv)
     _validate_arguments(parser, arguments)
     chromosome_names = _parse_chroms(arguments.chroms)
+    LOG.info("Loading contact matrix from %s", arguments.input)
 
     try:
         contact_input = load_cooler(
@@ -222,12 +251,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             no_balance=arguments.no_balance,
             band_width=2 * arguments.max_size,
         )
+        LOG.info("Normalizing contact matrix")
         normalize_contact_input(contact_input, pseudocount=arguments.pseudocount)
+        LOG.info("Calling TADs in %s mode", arguments.mode)
         if arguments.mode == "tree":
             records = _call_tree_mode(contact_input, arguments)
         else:
             records = _call_overlap_mode(contact_input, arguments)
+        LOG.info("Writing TADs to %s", arguments.output)
         write_tsv(records, arguments.output)
+        LOG.info("Emitted %d TADs", len(records))
     except (FileNotFoundError, OSError, ValueError) as exc:
         print(f"grasstad: error: {exc}", file=sys.stderr)
         return 1

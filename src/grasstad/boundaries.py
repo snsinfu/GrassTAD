@@ -8,11 +8,14 @@ and row `n_bins - 1` are chromosome endpoint bins.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from logging import getLogger
 
 import numpy as np
 from numba import njit
 
 from grasstad.matrix import BandedMatrix, BandedPrefix
+
+LOG = getLogger(__name__)
 
 
 @njit(cache=True)
@@ -252,6 +255,8 @@ def build_pairs_by_scale(
                 max_neighbor_rank=max_neighbor_rank,
             )
         )
+    total_pairs = sum(len(pairs) for pairs in pairs_by_scale)
+    LOG.debug("Built %d candidate pairs across %d scale(s)", total_pairs, len(pairs_by_scale))
     return pairs_by_scale
 
 
@@ -276,6 +281,7 @@ def build_candidate_pairs(
     Returns:
         Set of allowed `(left_bin, right_bin)` boundary pairs.
     """
+    LOG.debug("Found %d boundary minima", int(np.sum(minima)))
     pairs: set[tuple[int, int]] = set()
     for scale_pairs in build_pairs_by_scale(
         minima,
@@ -285,4 +291,5 @@ def build_candidate_pairs(
         max_neighbor_rank=max_neighbor_rank,
     ):
         pairs.update(scale_pairs)
+    LOG.debug("Selected %d candidate pairs", len(pairs))
     return pairs

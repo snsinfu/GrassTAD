@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from logging import getLogger
+
 from grasstad.matrix import BandedMatrix, BandedPrefix
 from grasstad.types import TadNode
+
+LOG = getLogger(__name__)
 
 
 def _reconstruct_forest_indices(
@@ -71,6 +75,7 @@ def call_forest(
     """
     n_bins = log_oe.n_bins
     if n_bins < 2 or not allowed_pairs or max_size <= 0:
+        LOG.debug("Selected 0 root TADs")
         return []
 
     boundary_bins = sorted(
@@ -214,4 +219,5 @@ def call_forest(
             current_right = choice
 
     roots_reversed.reverse()
+    LOG.debug("Selected %d root TADs", len(roots_reversed))
     return roots_reversed

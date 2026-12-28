@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from logging import getLogger
 
 from grasstad.matrix import BandedPrefix
+
+LOG = getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -120,7 +123,9 @@ def call_overlap(
             if existing is None or domain.score > existing.score:
                 selected_by_interval[key] = domain
 
-    return sorted(
+    domains = sorted(
         selected_by_interval.values(),
         key=lambda domain: (domain.start_bin, domain.end_bin, -domain.score),
     )
+    LOG.debug("Selected %d overlapping domains", len(domains))
+    return domains

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
+from logging import getLogger
 from pathlib import Path
 
 import cooler
@@ -9,6 +10,8 @@ import numpy as np
 
 from grasstad.matrix import BandedMatrix
 from grasstad.types import ChromosomeData, ChromosomeInfo, ContactInput
+
+LOG = getLogger(__name__)
 
 
 def _list_resolution_groups(path: Path) -> dict[int, str]:
@@ -117,6 +120,11 @@ def load_cooler(
     cooler_uri, selected_resolution = _resolve_cooler_uri(input_path, resolution)
     clr = cooler.Cooler(cooler_uri)
     selected_names = _select_chromosomes(clr.chromnames, chromosomes)
+    LOG.info(
+        "Selected %d chromosome(s) at %d bp resolution",
+        len(selected_names),
+        selected_resolution,
+    )
 
     has_weight_column = "weight" in clr.bins().columns
     if not no_balance and not has_weight_column:
@@ -146,6 +154,7 @@ def load_cooler(
             band_width=band_width,
             n_bins=n_bins,
         )
+        LOG.debug("Loaded %s with %d bins", name, n_bins)
         chromosome_data.append(ChromosomeData(info=info, counts=counts))
 
     return ContactInput(

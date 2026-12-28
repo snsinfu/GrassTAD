@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import re
 import signal
 import subprocess
 import sys
@@ -9,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grasstad.cli import build_parser, main
+from grasstad.cli import LOG_DATE_FORMAT, LOG_FORMAT, build_parser, main
 from grasstad.output import HEADER
 from tests.helpers import write_cooler
 
@@ -267,3 +269,77 @@ def test_console_script_uses_entry_wrapper() -> None:
     data = tomllib.loads(pyproject.read_text())
 
     assert data["project"]["scripts"]["grasstad"] == "grasstad.cli:entry"
+
+
+def test_cli_logs_stages_and_emitted_tad_count(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
+    output_path = tmp_path / "out.tsv"
+
+    with caplog.at_level(logging.INFO):
+        exit_code = main(
+            [
+                str(path),
+                "--no-balance",
+                "--min-size",
+                "3",
+                "--max-size",
+                "8",
+                "--lsize",
+                "2",
+                "--ldiff",
+                "1.0",
+                "-o",
+                str(output_path),
+            ]
+        )
+
+    assert exit_code == 0
+    rows = output_path.read_text().splitlines()[1:]
+    messages = [record.getMessage() for record in caplog.records]
+    emitted = [message for message in messages if message.startswith("Emitted ")]
+    assert emitted == [f"Emitted {len(rows)} TADs"]
+    assert any("Loading contact matrix" in message for message in messages)
+    assert any("Normalizing contact matrix" in message for message in messages)
+    assert any("Calling TADs in tree mode" in message for message in messages)
+    assert any("Writing TADs" in message for message in messages)
+
+
+def test_log_format_matches_timestamp_layout() -> None:
+    formatter = logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT)
+    record = logging.LogRecord(
+        name="grasstad",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="stage message",
+        args=(),
+        exc_info=None,
+    )
+
+    line = formatter.format(record)
+
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} - INFO - stage message", line)
+
+
+def test_cli_logs_go_to_stderr_not_stdout(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
+
+    result = subprocess.run(
+        [sys.executable, "-m", "grasstad", str(path), "--no-balance", "-o", "-"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    stdout_lines = result.stdout.splitlines()
+    assert stdout_lines[0].split("\t") == list(HEADER)
+    assert " - INFO - " not in result.stdout
+    assert any(
+        re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} - INFO - ", line)
+        for line in result.stderr.splitlines()
+    )

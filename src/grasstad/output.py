@@ -3,10 +3,13 @@ from __future__ import annotations
 import csv
 import sys
 from collections.abc import Sequence
+from logging import getLogger
 from pathlib import Path
 from typing import TextIO
 
 from grasstad.types import ChromosomeInfo, DomainRecord, TadNode
+
+LOG = getLogger(__name__)
 
 HEADER = (
     "chrom",
@@ -136,6 +139,8 @@ def write_tsv(records: Sequence[DomainRecord], output_path: str | Path = "-") ->
     """Write records to a file path, or to stdout when the path is '-'."""
     if str(output_path) == "-":
         write_domains(records, sys.stdout)
+        LOG.info("Wrote %d rows to stdout", len(records))
         return
     with Path(output_path).open("w", encoding="utf-8", newline="") as handle:
         write_domains(records, handle)
+    LOG.info("Wrote %d rows to %s", len(records), output_path)
