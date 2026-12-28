@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import signal
@@ -11,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from grasstad import __version__
 from grasstad.cli import LOG_DATE_FORMAT, LOG_FORMAT, build_parser, main
 from grasstad.output import HEADER
 from tests.helpers import write_cooler
@@ -41,6 +43,7 @@ def test_parser_defaults() -> None:
     assert arguments.min_size == 3
     assert arguments.max_size == 200
     assert arguments.output == "-"
+    assert arguments.metadata == "none"
 
 
 def test_tree_mode_end_to_end(tmp_path: Path) -> None:
@@ -77,6 +80,95 @@ def test_tree_mode_end_to_end(tmp_path: Path) -> None:
     assert {row[0] for row in rows} == {"chr1"}
     assert len({row[7] for row in rows}) == len(rows)
     assert all(int(row[1]) < int(row[2]) for row in rows)
+
+
+def test_metadata_header_precedes_tsv_and_records_resolved_run(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "matrix.cool"
+    counts = make_block_counts(12, [(0, 5), (6, 11)])
+    write_cooler(path, {"chr1": counts})
+    output_path = tmp_path / "out.tsv"
+    argv = [
+        str(path),
+        "--no-balance",
+        "--metadata",
+        "header",
+        "--min-size",
+        "3",
+        "--max-size",
+        "8",
+        "--lsize",
+        "2",
+        "--ldiff",
+        "1.0",
+        "-o",
+        str(output_path),
+    ]
+
+    assert main(argv) == 0
+
+    lines = output_path.read_text().splitlines()
+    assert lines[0].startswith("# {")
+    metadata = json.loads(lines[0][2:])
+    assert metadata["generator"] == {"name": "grasstad", "version": __version__}
+    assert metadata["command"] == {"program": "grasstad", "arguments": argv}
+    assert metadata["parameters"] == {
+        "input_path": str(path),
+        "cooler_uri": str(path),
+        "output_path": str(output_path),
+        "mode": "tree",
+        "resolution_bp": 10,
+        "chromosomes": ["chr1"],
+        "balanced": False,
+        "weight_name": None,
+        "band_width_bins": 16,
+        "min_size_bins": 3,
+        "max_size_bins": 8,
+        "lsize_bins": 2,
+        "ldiff_sd": 1.0,
+        "penalty_log2_oe": 0.1,
+        "pseudocount": 1.0,
+    }
+    rows = [line.split("\t") for line in lines[2:]]
+    assert lines[1].split("\t") == list(HEADER)
+    assert rows
+    assert metadata["stats"] == {
+        "chromosomes": 1,
+        "bins": 12,
+        "tads": len(rows),
+        "tads_by_level": {
+            str(level): sum(1 for row in rows if int(row[9]) == level)
+            for level in sorted({int(row[9]) for row in rows})
+        },
+    }
+    assert metadata["processing_seconds"] >= 0
+
+
+def test_metadata_header_reaches_stdout(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(9, [(0, 3), (5, 8)])})
+
+    assert main([str(path), "--no-balance", "--metadata", "header"]) == 0
+
+    stdout = capsys.readouterr().out
+    lines = stdout.splitlines()
+    assert lines[0].startswith("# {")
+    assert lines[1].split("\t") == list(HEADER)
+    assert json.loads(lines[0][2:])["parameters"]["chromosomes"] == ["chr1"]
+
+
+@pytest.mark.parametrize("value", ["Header", "metadata", "output.txt"])
+def test_invalid_metadata_target_is_an_argument_error(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["matrix.cool", "--metadata", value])
+
+    assert exc_info.value.code == 2
+    assert (
+        "--metadata must be none, header, or a filename ending in .json" in capsys.readouterr().err
+    )
 
 
 def test_tree_mode_multiple_chromosomes_and_filter(tmp_path: Path) -> None:

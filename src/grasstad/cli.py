@@ -5,10 +5,14 @@ import math
 import os
 import signal
 import sys
+import time
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from logging import INFO, Formatter, StreamHandler, getLogger
+from pathlib import Path
 from typing import Literal
 
+from grasstad import __version__
 from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
@@ -18,12 +22,21 @@ from grasstad.boundaries import (
 from grasstad.dp import call_forest
 from grasstad.inputs import load_cooler
 from grasstad.matrix import BandedPrefix
+from grasstad.metadata import (
+    CommandInfo,
+    RunParameters,
+    build_document,
+    format_document,
+    format_header,
+    summarize_records,
+)
 from grasstad.normalize import normalize_contact_input
 from grasstad.output import make_record, records_from_forest, write_tsv
 from grasstad.overlap import call_overlap
 from grasstad.types import ContactInput, DomainRecord
 
 OrganizationMode = Literal["tree", "overlap"]
+MetadataTarget = Literal["none", "header"] | Path
 
 LOG = getLogger(__name__)
 LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
@@ -113,6 +126,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pseudocount added to observed and expected counts. Default: minimum positive count.",
     )
     parser.add_argument(
+        "--metadata",
+        default="none",
+        metavar="TARGET",
+        help=(
+            "Provenance output: none, header for a comment line before the TSV, "
+            "or a .json filename. Default: none."
+        ),
+    )
+    parser.add_argument(
         "-o",
         "--output",
         default="-",
@@ -141,6 +163,19 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
         parser.error("--pseudocount must be a positive finite number")
     if arguments.chroms is not None and not _parse_chroms(arguments.chroms):
         parser.error("--chroms must contain at least one chromosome name")
+    try:
+        _parse_metadata(arguments.metadata)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def _parse_metadata(value: str) -> MetadataTarget:
+    if value in ("none", "header"):
+        return value
+    path = Path(value)
+    if not path.name.endswith(".json") or path.name == ".json":
+        raise ValueError("--metadata must be none, header, or a filename ending in .json")
+    return path
 
 
 def _parse_chroms(value: str | None) -> list[str] | None:
@@ -236,10 +271,13 @@ def _call_overlap_mode(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    start_time = time.monotonic()
+    command_arguments = tuple(sys.argv[1:] if argv is None else argv)
     configure_logging()
     parser = build_parser()
     arguments = parser.parse_args(argv)
     _validate_arguments(parser, arguments)
+    metadata_target = _parse_metadata(arguments.metadata)
     chromosome_names = _parse_chroms(arguments.chroms)
     LOG.info("Loading contact matrix from %s", arguments.input)
 
@@ -252,14 +290,53 @@ def main(argv: Sequence[str] | None = None) -> int:
             band_width=2 * arguments.max_size,
         )
         LOG.info("Normalizing contact matrix")
-        normalize_contact_input(contact_input, pseudocount=arguments.pseudocount)
+        pseudocount = normalize_contact_input(contact_input, pseudocount=arguments.pseudocount)
         LOG.info("Calling TADs in %s mode", arguments.mode)
         if arguments.mode == "tree":
             records = _call_tree_mode(contact_input, arguments)
         else:
             records = _call_overlap_mode(contact_input, arguments)
+        metadata: dict[str, object] | None = None
+        if metadata_target != "none":
+            metadata = build_document(
+                version=__version__,
+                command=CommandInfo("grasstad", command_arguments),
+                parameters=RunParameters(
+                    input_path=contact_input.path,
+                    cooler_uri=contact_input.cooler_uri,
+                    output_path=arguments.output,
+                    mode=arguments.mode,
+                    resolution_bp=contact_input.resolution,
+                    chromosomes=tuple(
+                        chromosome.info.name for chromosome in contact_input.chromosomes
+                    ),
+                    balanced=contact_input.balanced,
+                    weight_name=contact_input.weight_name,
+                    band_width_bins=2 * arguments.max_size,
+                    min_size_bins=arguments.min_size,
+                    max_size_bins=arguments.max_size,
+                    lsize_bins=arguments.lsize,
+                    ldiff_sd=arguments.ldiff,
+                    penalty_log2_oe=arguments.penalty,
+                    pseudocount=pseudocount,
+                ),
+                stats=summarize_records(
+                    records,
+                    chromosomes=len(contact_input.chromosomes),
+                    bins=sum(chromosome.info.n_bins for chromosome in contact_input.chromosomes),
+                ),
+                created_at=datetime.now(UTC),
+                processing_seconds=time.monotonic() - start_time,
+            )
         LOG.info("Writing TADs to %s", arguments.output)
-        write_tsv(records, arguments.output)
+        metadata_header = (
+            format_header(metadata)
+            if metadata is not None and metadata_target == "header"
+            else None
+        )
+        write_tsv(records, arguments.output, metadata_header=metadata_header)
+        if isinstance(metadata_target, Path) and metadata is not None:
+            metadata_target.write_text(format_document(metadata), encoding="utf-8")
         LOG.info("Emitted %d TADs", len(records))
     except (FileNotFoundError, OSError, ValueError) as exc:
         print(f"grasstad: error: {exc}", file=sys.stderr)

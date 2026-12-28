@@ -111,8 +111,15 @@ def records_from_forest(
     return records, next_tad_id
 
 
-def write_domains(records: Sequence[DomainRecord], handle: TextIO) -> None:
+def write_domains(
+    records: Sequence[DomainRecord],
+    handle: TextIO,
+    *,
+    metadata_header: str | None = None,
+) -> None:
     """Write domain records as a header-led TSV table."""
+    if metadata_header is not None:
+        handle.write(metadata_header)
     writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
     writer.writerow(HEADER)
     for record in records:
@@ -135,12 +142,17 @@ def write_domains(records: Sequence[DomainRecord], handle: TextIO) -> None:
         )
 
 
-def write_tsv(records: Sequence[DomainRecord], output_path: str | Path = "-") -> None:
+def write_tsv(
+    records: Sequence[DomainRecord],
+    output_path: str | Path = "-",
+    *,
+    metadata_header: str | None = None,
+) -> None:
     """Write records to a file path, or to stdout when the path is '-'."""
     if str(output_path) == "-":
-        write_domains(records, sys.stdout)
+        write_domains(records, sys.stdout, metadata_header=metadata_header)
         LOG.info("Wrote %d rows to stdout", len(records))
         return
     with Path(output_path).open("w", encoding="utf-8", newline="") as handle:
-        write_domains(records, handle)
+        write_domains(records, handle, metadata_header=metadata_header)
     LOG.info("Wrote %d rows to %s", len(records), output_path)
