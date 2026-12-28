@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from grasstad.matrix import BandedMatrix, BandedPrefix
+
+
+def make_symmetric_dense(n_bins: int, seed: int = 0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    for row in range(n_bins):
+        for col in range(row, n_bins):
+            value = rng.normal()
+            dense[row, col] = value
+            dense[col, row] = value
+    return dense
+
+
+def make_banded(dense: np.ndarray, band_width: int) -> BandedMatrix:
+    n_bins = dense.shape[0]
+    values = np.zeros((n_bins, band_width + 1), dtype=np.float64)
+    for distance in range(min(band_width + 1, n_bins)):
+        rows = np.arange(n_bins - distance)
+        values[rows, distance] = dense[rows, rows + distance]
+    return BandedMatrix(values=values, n_bins=n_bins, band_width=band_width)
+
+
+def test_banded_matrix_get_is_symmetric() -> None:
+    dense = make_symmetric_dense(8)
+    matrix = make_banded(dense, band_width=4)
+
+    assert matrix.get(1, 3) == dense[1, 3]
+    assert matrix.get(3, 1) == dense[3, 1]
+    assert matrix.get(0, 6) == 0.0
+    assert matrix.get(-1, 2) == 0.0
+    assert matrix.get(2, 9) == 0.0
+
+
+def test_prefix_rectangle_sum_matches_dense() -> None:
+    dense = make_symmetric_dense(12)
+    prefix = BandedPrefix.from_banded(make_banded(dense, band_width=11))
+
+    for row0 in range(0, 10, 3):
+        for row1 in range(row0, 12, 4):
+            for col0 in range(0, 10, 3):
+                for col1 in range(col0, 12, 4):
+                    expected = 0.0
+                    for row in range(row0, row1 + 1):
+                        for col in range(col0, col1 + 1):
+                            if col >= row:
+                                expected += dense[row, col]
+                    got = prefix.upper_rectangle_sum(row0, row1, col0, col1)
+                    assert got == pytest.approx(expected)
+
+
+def test_diagonal_block_sum_matches_dense() -> None:
+    dense = make_symmetric_dense(12)
+    prefix = BandedPrefix.from_banded(make_banded(dense, band_width=11))
+
+    for start, end in [(0, 0), (2, 5), (4, 11), (7, 9)]:
+        expected = dense[start : end + 1, start : end + 1].sum()
+        assert prefix.diagonal_block_sum(start, end) == pytest.approx(expected)
+        assert prefix.diagonal_sum(start, end) == pytest.approx(
+            np.trace(dense[start : end + 1, start : end + 1])
+        )
+
+
+def test_flank_stats_match_dense() -> None:
+    dense = make_symmetric_dense(12)
+    prefix = BandedPrefix.from_banded(make_banded(dense, band_width=11))
+
+    for start, end in [(0, 3), (2, 6), (5, 11), (8, 11)]:
+        length = end - start + 1
+
+        left_row0 = max(0, start - length)
+        left_row1 = start - 1
+        if left_row0 <= left_row1:
+            expected_left = dense[left_row0 : left_row1 + 1, start : end + 1].sum()
+            expected_left_count = (left_row1 - left_row0 + 1) * length
+        else:
+            expected_left = 0.0
+            expected_left_count = 0
+        total, count = prefix.flank_stats(start, end, "left")
+        assert total == pytest.approx(expected_left)
+        assert count == expected_left_count
+
+        right_col0 = end + 1
+        right_col1 = min(11, end + length)
+        if right_col0 <= right_col1:
+            expected_right = dense[start : end + 1, right_col0 : right_col1 + 1].sum()
+            expected_right_count = length * (right_col1 - right_col0 + 1)
+        else:
+            expected_right = 0.0
+            expected_right_count = 0
+        total, count = prefix.flank_stats(start, end, "right")
+        assert total == pytest.approx(expected_right)
+        assert count == expected_right_count
+
+
+def test_truncated_band_ignores_outside_band() -> None:
+    dense = np.zeros((10, 10), dtype=np.float64)
+    rng = np.random.default_rng(3)
+    for row in range(10):
+        for distance in range(0, 5):
+            col = row + distance
+            if col < 10:
+                value = rng.normal()
+                dense[row, col] = value
+                dense[col, row] = value
+    prefix = BandedPrefix.from_banded(make_banded(dense, band_width=4))
+
+    assert prefix.upper_rectangle_sum(1, 4, 2, 6) == pytest.approx(
+        sum(dense[row, col] for row in range(1, 5) for col in range(2, 7) if col >= row)
+    )
+    assert prefix.diagonal_block_sum(0, 4) == pytest.approx(dense[:5, :5].sum())
