@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from grasstad.boundaries import (
+    build_candidate_pairs,
+    build_pairs_by_scale,
+    compute_boundary_scores,
+    find_scale_minima,
+    pairs_for_scale,
+    scale_boundaries,
+)
+from grasstad.matrix import BandedMatrix, BandedPrefix
+
+
+def band_from_dense(dense: np.ndarray, band_width: int) -> BandedMatrix:
+    n_bins = dense.shape[0]
+    values = np.zeros((n_bins, band_width + 1), dtype=np.float64)
+    for distance in range(min(band_width + 1, n_bins)):
+        rows = np.arange(n_bins - distance)
+        values[rows, distance] = dense[rows, rows + distance]
+    return BandedMatrix(values=values, n_bins=n_bins, band_width=band_width)
+
+
+def test_compute_boundary_scores_matches_dense_blocks() -> None:
+    rng = np.random.default_rng(21)
+    n_bins = 7
+    max_size = 3
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    for row in range(n_bins):
+        for col in range(row, n_bins):
+            value = rng.normal()
+            dense[row, col] = value
+            dense[col, row] = value
+
+    band = band_from_dense(dense, band_width=2 * max_size)
+    prefix = BandedPrefix.from_banded(band)
+    scores = compute_boundary_scores(band, prefix, max_size=max_size)
+
+    assert scores.shape == (n_bins, max_size)
+    assert np.all(scores[0] == 0.0)
+    for window in range(1, max_size + 1):
+        for boundary in range(1, n_bins):
+            left_width = min(boundary, window)
+            right_width = min(n_bins - boundary, window)
+            expected = dense[
+                boundary - left_width : boundary,
+                boundary : boundary + right_width,
+            ].mean()
+            assert scores[boundary, window - 1] == pytest.approx(expected)
+
+
+def test_find_scale_minima_detects_depleted_boundary() -> None:
+    scores = np.full((11, 1), 10.0)
+    scores[5, 0] = 5.0
+
+    minima = find_scale_minima(scores, lsize=3, ldiff=1.96)
+
+    assert minima.shape == scores.shape
+    assert minima[5, 0]
+    assert int(np.sum(minima)) == 1
+    assert not minima[0, 0]
+    assert not minima[10, 0]
+
+
+def test_find_scale_minima_requires_strict_minimum_and_variance() -> None:
+    tied = np.full((11, 1), 10.0)
+    tied[5, 0] = 5.0
+    tied[6, 0] = 5.0
+    minima = find_scale_minima(tied, lsize=3, ldiff=1.0)
+    assert not np.any(minima)
+
+    constant = np.full((11, 1), 4.0)
+    assert not np.any(find_scale_minima(constant, lsize=3, ldiff=1.0))
+
+
+def test_find_scale_minima_on_block_matrix_with_boundary() -> None:
+    n_bins = 9
+    dense = np.ones((n_bins, n_bins), dtype=np.float64)
+    dense[4:, :4] = -1.0
+    dense[:4, 4:] = -1.0
+    band = band_from_dense(dense, band_width=6)
+    prefix = BandedPrefix.from_banded(band)
+    scores = compute_boundary_scores(band, prefix, max_size=3)
+
+    minima = find_scale_minima(scores, lsize=1, ldiff=1.0)
+    assert minima[4, 0]
+    assert np.all(scores[4] < scores[3])
+
+
+def test_scale_boundaries_and_candidate_pairs() -> None:
+    minima = np.zeros((11, 2), dtype=bool)
+    minima[3, 0] = True
+    minima[7, 0] = True
+    minima[5, 1] = True
+    minima[8, 1] = True
+
+    assert scale_boundaries(minima, 0, n_bins=11) == [0, 3, 7, 10]
+    assert scale_boundaries(minima, 1, n_bins=11) == [0, 5, 8, 10]
+
+    first_scale_pairs = pairs_for_scale([0, 3, 7, 10], n_bins=11, min_size=3, max_size=8)
+    assert first_scale_pairs == {
+        (0, 3),
+        (0, 7),
+        (3, 7),
+        (3, 10),
+        (7, 10),
+    }
+
+    pairs_by_scale = build_pairs_by_scale(minima, n_bins=11, min_size=3, max_size=8)
+    assert pairs_by_scale[0] == first_scale_pairs
+    assert (0, 5) in pairs_by_scale[1]
+    assert (0, 5) not in pairs_by_scale[0]
+
+    combined = build_candidate_pairs(minima, n_bins=11, min_size=3, max_size=8)
+    assert combined == pairs_by_scale[0] | pairs_by_scale[1]
+
+
+def test_pairs_for_scale_respects_rank_limit_and_size_range() -> None:
+    boundaries = list(range(11))
+    pairs = pairs_for_scale(
+        boundaries,
+        n_bins=11,
+        min_size=3,
+        max_size=7,
+        max_neighbor_rank=2,
+    )
+
+    assert (1, 3) in pairs
+    assert (1, 4) not in pairs
+    assert (0, 4) in pairs
+    assert (0, 3) in pairs
+    assert (0, 10) not in pairs
+    assert (0, 1) not in pairs
+    assert (3, 9) not in pairs
+
+
+def test_small_chromosome_cases() -> None:
+    band_one = band_from_dense(np.ones((1, 1)), band_width=2)
+    prefix_one = BandedPrefix.from_banded(band_one)
+    scores_one = compute_boundary_scores(band_one, prefix_one, max_size=2)
+    assert scores_one.shape == (1, 2)
+    assert scale_boundaries(np.zeros((1, 2), dtype=bool), 0, 1) == [0]
+    assert pairs_for_scale([0], n_bins=1, min_size=1, max_size=2) == set()
+
+    scores_two = np.zeros((2, 2))
+    assert not np.any(find_scale_minima(scores_two, lsize=1, ldiff=1.96))
