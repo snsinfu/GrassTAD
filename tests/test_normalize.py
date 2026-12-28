@@ -17,9 +17,10 @@ from grasstad.normalize import (
 from tests.helpers import make_symmetric_counts, write_cooler
 
 
-def test_default_pseudocount_matches_minimum_positive_count(tmp_path: Path) -> None:
-    counts_chr1 = make_symmetric_counts(5, seed=11)
-    counts_chr2 = make_symmetric_counts(3, seed=12)
+def test_default_pseudocount_matches_low_positive_quantile(tmp_path: Path) -> None:
+    counts_chr1 = np.full((20, 20), 5, dtype=np.int64)
+    counts_chr1[0, 0] = 1
+    counts_chr2 = np.full((10, 10), 7, dtype=np.int64)
     path = tmp_path / "matrix.cool"
     write_cooler(path, {"chr1": counts_chr1, "chr2": counts_chr2})
     contact = load_cooler(
@@ -30,16 +31,18 @@ def test_default_pseudocount_matches_minimum_positive_count(tmp_path: Path) -> N
         band_width=3,
     )
 
-    expected_pseudocount = min(
-        float(value)
-        for chromosome in contact.chromosomes
-        for value in chromosome.counts.values.ravel()
-        if value > 0
+    positive_values = np.concatenate(
+        [
+            chromosome.counts.values[chromosome.counts.values > 0]
+            for chromosome in contact.chromosomes
+        ]
     )
-    assert compute_default_pseudocount(contact) == expected_pseudocount
+    expected_pseudocount = float(np.quantile(positive_values, 0.001))
+    assert expected_pseudocount > 1.0
+    assert compute_default_pseudocount(contact) == pytest.approx(expected_pseudocount)
 
     pseudocount = normalize_contact_input(contact)
-    assert pseudocount == expected_pseudocount
+    assert pseudocount == pytest.approx(expected_pseudocount)
 
     for chromosome in contact.chromosomes:
         assert chromosome.expected is not None

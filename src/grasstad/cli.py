@@ -130,7 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--pseudocount",
         type=float,
         default=None,
-        help="Pseudocount added to observed and expected counts. Default: minimum positive count.",
+        help=(
+            "Pseudocount added to observed and expected counts. "
+            "Default: 0.1%% quantile of positive counts."
+        ),
     )
     parser.add_argument(
         "--metadata",

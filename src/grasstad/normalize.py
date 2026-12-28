@@ -14,8 +14,11 @@ from grasstad.types import ContactInput
 LOG = getLogger(__name__)
 
 
+DEFAULT_PSEUDOCOUNT_QUANTILE = 0.001
+
+
 def compute_default_pseudocount(contact_input: ContactInput) -> float:
-    """Return the minimum positive finite count across selected chromosomes."""
+    """Return the low quantile of positive finite counts across selected chromosomes."""
     positive_values: list[np.ndarray] = []
     for chromosome in contact_input.chromosomes:
         values = chromosome.counts.values
@@ -24,7 +27,8 @@ def compute_default_pseudocount(contact_input: ContactInput) -> float:
             positive_values.append(values[mask])
     if not positive_values:
         return 1.0
-    return float(min(np.min(values) for values in positive_values))
+    combined = np.concatenate(positive_values)
+    return float(np.quantile(combined, DEFAULT_PSEUDOCOUNT_QUANTILE))
 
 
 def fill_missing_diagonal_mean(counts: BandedMatrix) -> BandedMatrix:
