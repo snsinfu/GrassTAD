@@ -145,6 +145,163 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
     assert metadata["processing_seconds"] >= 0
 
 
+def test_metadata_file_leaves_tsv_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(9, [(0, 3), (5, 8)])})
+    output_path = tmp_path / "out.tsv"
+    metadata_path = tmp_path / "run.json"
+
+    assert (
+        main(
+            [
+                str(path),
+                "--no-balance",
+                "--metadata",
+                str(metadata_path),
+                "-o",
+                str(output_path),
+            ]
+        )
+        == 0
+    )
+
+    lines = output_path.read_text().splitlines()
+    assert lines[0].split("\t") == list(HEADER)
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert metadata_path.read_text(encoding="utf-8").startswith("{\n  ")
+    assert metadata["parameters"]["output_path"] == str(output_path)
+    assert metadata["stats"]["tads"] == len(lines) - 1
+
+
+def test_explicit_metadata_none_matches_default_output(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(9, [(0, 3), (5, 8)])})
+    default_output = tmp_path / "default.tsv"
+    none_output = tmp_path / "none.tsv"
+
+    assert main([str(path), "--no-balance", "-o", str(default_output)]) == 0
+    assert (
+        main(
+            [
+                str(path),
+                "--no-balance",
+                "--metadata",
+                "none",
+                "-o",
+                str(none_output),
+            ]
+        )
+        == 0
+    )
+
+    assert none_output.read_bytes() == default_output.read_bytes()
+
+
+def test_metadata_path_conflicts_are_argument_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_path = tmp_path / "result.json"
+    input_path = tmp_path / "input.json"
+    missing_parent = tmp_path / "missing" / "run.json"
+    directory_path = tmp_path / "directory.json"
+    directory_path.mkdir()
+
+    cases = [
+        (
+            [str(input_path), "-o", str(output_path), "--metadata", str(output_path)],
+            "--metadata path must not be the output path",
+        ),
+        (
+            [str(input_path), "--metadata", str(input_path)],
+            "--metadata path must not be the input path",
+        ),
+        (
+            [str(input_path), "--metadata", str(directory_path)],
+            "--metadata path is a directory",
+        ),
+        (
+            [str(input_path), "--metadata", str(missing_parent)],
+            "--metadata parent directory does not exist",
+        ),
+    ]
+    for argv, message in cases:
+        with pytest.raises(SystemExit) as exc_info:
+            main(argv)
+
+        assert exc_info.value.code == 2
+        assert message in capsys.readouterr().err
+
+
+def test_metadata_file_not_written_when_tsv_write_fails(tmp_path: Path) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(9, [(0, 3), (5, 8)])})
+    metadata_path = tmp_path / "run.json"
+
+    assert (
+        main(
+            [
+                str(path),
+                "--no-balance",
+                "--metadata",
+                str(metadata_path),
+                "-o",
+                str(tmp_path / "missing" / "out.tsv"),
+            ]
+        )
+        == 1
+    )
+
+    assert not metadata_path.exists()
+
+
+def test_metadata_write_failure_returns_error_after_tsv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(9, [(0, 3), (5, 8)])})
+    output_path = tmp_path / "out.tsv"
+
+    original_write_text = Path.write_text
+
+    def fail_write(
+        self: Path,
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> int:
+        if self.name == "run.json":
+            raise OSError("disk full")
+        return original_write_text(
+            self,
+            data,
+            encoding=encoding,
+            errors=errors,
+            newline=newline,
+        )
+
+    monkeypatch.setattr(Path, "write_text", fail_write)
+
+    assert (
+        main(
+            [
+                str(path),
+                "--no-balance",
+                "--metadata",
+                str(tmp_path / "run.json"),
+                "-o",
+                str(output_path),
+            ]
+        )
+        == 1
+    )
+    assert output_path.exists()
+    assert "disk full" in capsys.readouterr().err
+
+
 def test_metadata_header_reaches_stdout(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     path = tmp_path / "matrix.cool"
     write_cooler(path, {"chr1": make_block_counts(9, [(0, 3), (5, 8)])})

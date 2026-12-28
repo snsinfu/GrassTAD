@@ -164,18 +164,39 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
     if arguments.chroms is not None and not _parse_chroms(arguments.chroms):
         parser.error("--chroms must contain at least one chromosome name")
     try:
-        _parse_metadata(arguments.metadata)
+        metadata_target = _parse_metadata(arguments.metadata)
     except ValueError as exc:
         parser.error(str(exc))
+    _validate_metadata_path(parser, arguments, metadata_target)
 
 
 def _parse_metadata(value: str) -> MetadataTarget:
-    if value in ("none", "header"):
-        return value
+    if value == "none":
+        return "none"
+    if value == "header":
+        return "header"
     path = Path(value)
     if not path.name.endswith(".json") or path.name == ".json":
         raise ValueError("--metadata must be none, header, or a filename ending in .json")
     return path
+
+
+def _validate_metadata_path(
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+    target: MetadataTarget,
+) -> None:
+    if not isinstance(target, Path):
+        return
+    if target.exists() and target.is_dir():
+        parser.error(f"--metadata path is a directory: {target}")
+    if not target.parent.is_dir():
+        parser.error(f"--metadata parent directory does not exist: {target.parent}")
+    resolved_target = target.resolve()
+    if resolved_target == Path(arguments.input).resolve():
+        parser.error("--metadata path must not be the input path")
+    if arguments.output != "-" and resolved_target == Path(arguments.output).resolve():
+        parser.error("--metadata path must not be the output path")
 
 
 def _parse_chroms(value: str | None) -> list[str] | None:
