@@ -12,6 +12,8 @@ from logging import INFO, Formatter, StreamHandler, getLogger
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
+
 from grasstad import __version__
 from grasstad.boundaries import (
     build_candidate_pairs,
@@ -22,7 +24,7 @@ from grasstad.boundaries import (
 )
 from grasstad.dp import call_forest
 from grasstad.inputs import load_cooler
-from grasstad.matrix import BandedPrefix
+from grasstad.matrix import BandedPrefix, MaskedBandedScore
 from grasstad.metadata import (
     CommandInfo,
     RunParameters,
@@ -38,7 +40,7 @@ from grasstad.normalize import (
 )
 from grasstad.output import make_record, records_from_forest, write_tsv
 from grasstad.overlap import call_overlap
-from grasstad.types import ContactInput, DomainRecord
+from grasstad.types import ChromosomeData, ContactInput, DomainRecord
 
 OrganizationMode = Literal["tree", "overlap"]
 MetadataTarget = Literal["none", "header"] | Path
@@ -224,6 +226,34 @@ def _parse_chroms(value: str | None) -> list[str] | None:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
+def _prepare_chromosome(
+    chromosome: ChromosomeData, arguments: argparse.Namespace
+) -> tuple[np.ndarray, MaskedBandedScore]:
+    name = chromosome.info.name
+    log_oe = chromosome.log_oe
+    if log_oe is None:
+        raise ValueError("internal error: chromosome was not normalized")
+    informative = find_informative_bins(chromosome.counts)
+    frequency = fill_missing_diagonal_mean(chromosome.counts)
+    frequency_prefix = BandedPrefix.from_banded(frequency)
+    scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
+    minima = find_scale_minima(
+        scores,
+        arguments.lsize,
+        arguments.ldiff,
+        informative=informative,
+    )
+    minima = merge_close_boundaries(
+        scores,
+        minima,
+        arguments.lsize,
+        arguments.merge_radius,
+        informative=informative,
+    )
+    LOG.debug("Prepared boundaries and DP score on %s", name)
+    return minima, MaskedBandedScore.from_mask(log_oe, informative)
+
+
 def _call_tree_mode(
     contact_input: ContactInput, arguments: argparse.Namespace
 ) -> list[DomainRecord]:
@@ -232,29 +262,7 @@ def _call_tree_mode(
     for chromosome in contact_input.chromosomes:
         name = chromosome.info.name
         LOG.info("Calling tree TADs on %s (%d bins)", name, chromosome.info.n_bins)
-        log_oe = chromosome.log_oe
-        if log_oe is None:
-            raise ValueError("internal error: chromosome was not normalized")
-        LOG.debug("Computing frequency boundary scores on %s", name)
-        prefix = BandedPrefix.from_banded(log_oe)
-        informative = find_informative_bins(chromosome.counts)
-        frequency = fill_missing_diagonal_mean(chromosome.counts)
-        frequency_prefix = BandedPrefix.from_banded(frequency)
-        scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
-        LOG.debug("Selecting candidate pairs on %s", name)
-        minima = find_scale_minima(
-            scores,
-            arguments.lsize,
-            arguments.ldiff,
-            informative=informative,
-        )
-        minima = merge_close_boundaries(
-            scores,
-            minima,
-            arguments.lsize,
-            arguments.merge_radius,
-            informative=informative,
-        )
+        minima, score = _prepare_chromosome(chromosome, arguments)
         pairs = build_candidate_pairs(
             minima,
             chromosome.info.n_bins,
@@ -263,8 +271,7 @@ def _call_tree_mode(
         )
         LOG.debug("Calling TAD forest on %s", name)
         roots = call_forest(
-            log_oe,
-            prefix,
+            score,
             pairs,
             penalty=arguments.penalty,
             max_size=arguments.max_size,
@@ -287,29 +294,7 @@ def _call_overlap_mode(
     for chromosome in contact_input.chromosomes:
         name = chromosome.info.name
         LOG.info("Calling overlap TADs on %s (%d bins)", name, chromosome.info.n_bins)
-        log_oe = chromosome.log_oe
-        if log_oe is None:
-            raise ValueError("internal error: chromosome was not normalized")
-        LOG.debug("Computing frequency boundary scores on %s", name)
-        prefix = BandedPrefix.from_banded(log_oe)
-        informative = find_informative_bins(chromosome.counts)
-        frequency = fill_missing_diagonal_mean(chromosome.counts)
-        frequency_prefix = BandedPrefix.from_banded(frequency)
-        scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
-        LOG.debug("Selecting candidate pairs on %s", name)
-        minima = find_scale_minima(
-            scores,
-            arguments.lsize,
-            arguments.ldiff,
-            informative=informative,
-        )
-        minima = merge_close_boundaries(
-            scores,
-            minima,
-            arguments.lsize,
-            arguments.merge_radius,
-            informative=informative,
-        )
+        minima, score = _prepare_chromosome(chromosome, arguments)
         pairs_by_scale = build_pairs_by_scale(
             minima,
             chromosome.info.n_bins,
@@ -318,7 +303,7 @@ def _call_overlap_mode(
         )
         LOG.debug("Calling overlapping domains on %s", name)
         domains = call_overlap(
-            prefix,
+            score,
             pairs_by_scale,
             penalty=arguments.penalty,
         )

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from grasstad.dp import call_forest
-from grasstad.matrix import BandedMatrix, BandedPrefix
+from grasstad.matrix import BandedMatrix, MaskedBandedScore
 from grasstad.types import TadNode
 
 
@@ -18,9 +18,9 @@ def band_from_dense(dense: np.ndarray) -> BandedMatrix:
     return BandedMatrix(values=values, n_bins=n_bins, band_width=band_width)
 
 
-def make_prefix(dense: np.ndarray) -> tuple[BandedMatrix, BandedPrefix]:
+def make_score(dense: np.ndarray) -> MaskedBandedScore:
     band = band_from_dense(dense)
-    return band, BandedPrefix.from_banded(band)
+    return MaskedBandedScore.from_mask(band, np.ones(dense.shape[0], dtype=bool))
 
 
 def node_signature(node: TadNode) -> tuple[int, int]:
@@ -35,10 +35,9 @@ def test_strong_nested_parent_keeps_children_and_exclusive_mean() -> None:
     dense[:4, 5:] = 0.8
     dense[5:, :4] = 0.8
 
-    band, prefix = make_prefix(dense)
+    score = make_score(dense)
     roots = call_forest(
-        band,
-        prefix,
+        score,
         {(0, 4), (4, 9), (0, 9)},
         penalty=0.1,
         max_size=10,
@@ -62,10 +61,9 @@ def test_weak_parent_is_rejected_and_children_become_roots() -> None:
     for start, end in ((0, 4), (4, 9)):
         dense[start : end + 1, start : end + 1] = 1.0
 
-    band, prefix = make_prefix(dense)
+    score = make_score(dense)
     roots = call_forest(
-        band,
-        prefix,
+        score,
         {(0, 4), (4, 9), (0, 9)},
         penalty=0.1,
         max_size=10,
@@ -84,10 +82,9 @@ def test_flank_baseline_uses_larger_of_left_and_right() -> None:
     dense[2:6, 6:8] = 1.0
     dense[6:8, 2:6] = 1.0
 
-    band, prefix = make_prefix(dense)
+    score = make_score(dense)
     roots = call_forest(
-        band,
-        prefix,
+        score,
         {(2, 5)},
         penalty=0.1,
         max_size=4,
@@ -105,10 +102,9 @@ def test_nonpositive_own_score_is_not_emitted() -> None:
     dense = np.zeros((n_bins, n_bins), dtype=np.float64)
     dense[2:6, 2:6] = 0.05
 
-    band, prefix = make_prefix(dense)
+    score = make_score(dense)
     roots = call_forest(
-        band,
-        prefix,
+        score,
         {(2, 5)},
         penalty=0.1,
         max_size=4,
@@ -123,10 +119,9 @@ def test_disjoint_roots_are_ordered_left_to_right() -> None:
     dense[0:3, 0:3] = 1.0
     dense[5:8, 5:8] = 1.0
 
-    band, prefix = make_prefix(dense)
+    score = make_score(dense)
     roots = call_forest(
-        band,
-        prefix,
+        score,
         {(0, 2), (5, 7)},
         penalty=0.1,
         max_size=3,
@@ -134,3 +129,29 @@ def test_disjoint_roots_are_ordered_left_to_right() -> None:
 
     assert [node_signature(root) for root in roots] == [(0, 2), (5, 7)]
     assert all(root.score == pytest.approx(0.9) for root in roots)
+
+
+def test_masked_domain_spanning_uninformative_bins_uses_valid_cells_only() -> None:
+    n_bins = 8
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    dense[0:7, 0:7] = 1.0
+    dense[3, :] = 0.0
+    dense[:, 3] = 0.0
+    informative = np.ones(n_bins, dtype=bool)
+    informative[3] = False
+    score = MaskedBandedScore.from_mask(band_from_dense(dense), informative)
+
+    roots = call_forest(score, {(0, 6)}, penalty=0.8, max_size=8)
+
+    assert [node_signature(root) for root in roots] == [(0, 6)]
+    assert roots[0].mean == pytest.approx(1.0)
+
+
+def test_fully_masked_interval_is_not_emitted() -> None:
+    n_bins = 8
+    dense = np.ones((n_bins, n_bins), dtype=np.float64)
+    informative = np.ones(n_bins, dtype=bool)
+    informative[3:6] = False
+    score = MaskedBandedScore.from_mask(band_from_dense(dense), informative)
+
+    assert call_forest(score, {(3, 5)}, penalty=0.1, max_size=8) == []

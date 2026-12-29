@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from logging import getLogger
 
-from grasstad.matrix import BandedPrefix
+from grasstad.matrix import MaskedBandedScore
 
 LOG = getLogger(__name__)
 
@@ -16,17 +16,17 @@ class FlatDomain:
     score: float
 
 
-def _flank_baseline(prefix: BandedPrefix, start_bin: int, end_bin: int) -> float:
+def _flank_baseline(score: MaskedBandedScore, start_bin: int, end_bin: int) -> float:
     flank_means: list[float] = []
     for side in ("left", "right"):
-        flank_sum, flank_count = prefix.flank_stats(start_bin, end_bin, side)
-        if flank_count > 0:
+        flank_sum, flank_count = score.flank_stats(start_bin, end_bin, side)
+        if flank_count > 0.0:
             flank_means.append(flank_sum / flank_count)
     return max(flank_means) if flank_means else 0.0
 
 
 def call_overlap(
-    prefix: BandedPrefix,
+    score: MaskedBandedScore,
     pairs_by_scale: list[set[tuple[int, int]]],
     *,
     penalty: float,
@@ -34,9 +34,9 @@ def call_overlap(
     """Call flat domains independently at each scale and union the results.
 
     Args:
-        prefix: Banded prefix sums for the normalized contact band.
+        score: Masked frequency-score band for one chromosome.
         pairs_by_scale: Allowed boundary pairs for each window scale.
-        penalty: Score penalty in log2(O/E) units.
+        penalty: Score penalty in frequency-score units.
 
     Returns:
         Deduplicated flat domains ordered by start bin, end bin, and score.
@@ -57,12 +57,14 @@ def call_overlap(
         for start_bin, end_bin in scale_pairs:
             if start_bin >= end_bin:
                 continue
-            length = end_bin - start_bin + 1
-            block_mean = prefix.diagonal_block_sum(start_bin, end_bin) / (length * length)
-            baseline = _flank_baseline(prefix, start_bin, end_bin)
-            score = block_mean - baseline - penalty
-            if score > 0.0:
-                interval_scores[(start_bin, end_bin)] = (score, block_mean)
+            block_sum, block_count = score.block_stats(start_bin, end_bin)
+            if block_count <= 0.0:
+                continue
+            block_mean = block_sum / block_count
+            baseline = _flank_baseline(score, start_bin, end_bin)
+            interval_score = block_mean - baseline - penalty
+            if interval_score > 0.0:
+                interval_scores[(start_bin, end_bin)] = (interval_score, block_mean)
 
         if not interval_scores:
             continue
@@ -70,9 +72,9 @@ def call_overlap(
         # Maps right boundary index to (left boundary index, score, block mean)
         # triples for intervals ending at that boundary.
         by_right: dict[int, list[tuple[int, float, float]]] = {}
-        for (start_bin, end_bin), (score, block_mean) in interval_scores.items():
+        for (start_bin, end_bin), (interval_score, block_mean) in interval_scores.items():
             by_right.setdefault(boundary_index[end_bin], []).append(
-                (boundary_index[start_bin], score, block_mean)
+                (boundary_index[start_bin], interval_score, block_mean)
             )
 
         # Flat weighted-interval scheduling: `scores[i]` is the best total score
@@ -85,8 +87,8 @@ def call_overlap(
         for right_index in range(1, boundary_count):
             best_score = scores[right_index - 1]
             best_choice = -1
-            for left_index, score, _ in by_right.get(right_index, []):
-                candidate = scores[left_index] + score
+            for left_index, interval_score, _ in by_right.get(right_index, []):
+                candidate = scores[left_index] + interval_score
                 if candidate > best_score:
                     best_score = candidate
                     best_choice = left_index
@@ -104,13 +106,13 @@ def call_overlap(
                 continue
             start_bin = boundaries[left_index]
             end_bin = boundaries[current_right]
-            score, block_mean = interval_scores[(start_bin, end_bin)]
+            interval_score, block_mean = interval_scores[(start_bin, end_bin)]
             selected_reversed.append(
                 FlatDomain(
                     start_bin=start_bin,
                     end_bin=end_bin,
                     mean=block_mean,
-                    score=score,
+                    score=interval_score,
                 )
             )
             current_right = left_index

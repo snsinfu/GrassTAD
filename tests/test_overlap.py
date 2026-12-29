@@ -3,11 +3,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from grasstad.matrix import BandedMatrix, BandedPrefix
+from grasstad.matrix import BandedMatrix, MaskedBandedScore
 from grasstad.overlap import call_overlap
 
 
-def make_prefix(dense: np.ndarray) -> BandedPrefix:
+def make_score(dense: np.ndarray) -> MaskedBandedScore:
     n_bins = dense.shape[0]
     band_width = n_bins - 1
     values = np.zeros((n_bins, band_width + 1), dtype=np.float64)
@@ -15,7 +15,7 @@ def make_prefix(dense: np.ndarray) -> BandedPrefix:
         rows = np.arange(n_bins - distance)
         values[rows, distance] = dense[rows, rows + distance]
     band = BandedMatrix(values=values, n_bins=n_bins, band_width=band_width)
-    return BandedPrefix.from_banded(band)
+    return MaskedBandedScore.from_mask(band, np.ones(n_bins, dtype=bool))
 
 
 def test_overlap_mode_keeps_partial_overlaps_across_scales() -> None:
@@ -25,7 +25,7 @@ def test_overlap_mode_keeps_partial_overlaps_across_scales() -> None:
     dense[3:10, 3:10] = 1.0
 
     domains = call_overlap(
-        make_prefix(dense),
+        make_score(dense),
         [{(0, 5)}, {(3, 9)}],
         penalty=0.1,
     )
@@ -44,7 +44,7 @@ def test_overlap_mode_deduplicates_identical_intervals() -> None:
     dense[0:6, 0:6] = 1.0
 
     domains = call_overlap(
-        make_prefix(dense),
+        make_score(dense),
         [{(0, 5)}, {(0, 5)}],
         penalty=0.1,
     )
@@ -63,7 +63,7 @@ def test_overlap_mode_segmentation_allows_shared_boundary_and_gaps() -> None:
     dense[6:9, 6:9] = 1.0
 
     domains = call_overlap(
-        make_prefix(dense),
+        make_score(dense),
         [{(0, 2), (2, 5), (6, 8)}],
         penalty=0.1,
     )
@@ -81,4 +81,48 @@ def test_overlap_mode_rejects_nonpositive_intervals() -> None:
     dense = np.zeros((n_bins, n_bins), dtype=np.float64)
     dense[2:6, 2:6] = 0.05
 
-    assert call_overlap(make_prefix(dense), [{(2, 5)}], penalty=0.1) == []
+    assert call_overlap(make_score(dense), [{(2, 5)}], penalty=0.1) == []
+
+
+def test_overlap_masks_uninformative_bins_from_block_mean() -> None:
+    n_bins = 8
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    dense[0:7, 0:7] = 1.0
+    dense[3, :] = 0.0
+    dense[:, 3] = 0.0
+    informative = np.ones(n_bins, dtype=bool)
+    informative[3] = False
+    n_bins = dense.shape[0]
+    band_width = n_bins - 1
+    values = np.zeros((n_bins, band_width + 1), dtype=np.float64)
+    for distance in range(n_bins):
+        rows = np.arange(n_bins - distance)
+        values[rows, distance] = dense[rows, rows + distance]
+    score = MaskedBandedScore.from_mask(
+        BandedMatrix(values=values, n_bins=n_bins, band_width=band_width),
+        informative,
+    )
+
+    domains = call_overlap(score, [{(0, 6)}], penalty=0.8)
+
+    assert [(domain.start_bin, domain.end_bin) for domain in domains] == [(0, 6)]
+    assert domains[0].mean == pytest.approx(1.0)
+
+
+def test_overlap_fully_masked_interval_is_rejected() -> None:
+    n_bins = 8
+    dense = np.ones((n_bins, n_bins), dtype=np.float64)
+    informative = np.ones(n_bins, dtype=bool)
+    informative[3:6] = False
+    n_bins = dense.shape[0]
+    band_width = n_bins - 1
+    values = np.zeros((n_bins, band_width + 1), dtype=np.float64)
+    for distance in range(n_bins):
+        rows = np.arange(n_bins - distance)
+        values[rows, distance] = dense[rows, rows + distance]
+    score = MaskedBandedScore.from_mask(
+        BandedMatrix(values=values, n_bins=n_bins, band_width=band_width),
+        informative,
+    )
+
+    assert call_overlap(score, [{(3, 5)}], penalty=0.1) == []

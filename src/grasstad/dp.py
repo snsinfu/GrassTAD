@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from logging import getLogger
 
-from grasstad.matrix import BandedMatrix, BandedPrefix
+from grasstad.matrix import MaskedBandedScore
 from grasstad.types import TadNode
 
 LOG = getLogger(__name__)
@@ -54,8 +54,7 @@ def _child_intervals(
 
 
 def call_forest(
-    log_oe: BandedMatrix,
-    prefix: BandedPrefix,
+    score: MaskedBandedScore,
     allowed_pairs: set[tuple[int, int]],
     *,
     penalty: float,
@@ -64,16 +63,15 @@ def call_forest(
     """Call nested TADs using the own-score acceptance threshold.
 
     Args:
-        log_oe: Normalized contact band for one chromosome.
-        prefix: Banded prefix sums for `log_oe`.
+        score: Masked frequency-score band for one chromosome.
         allowed_pairs: Allowed `(left_bin, right_bin)` TAD boundary pairs.
-        penalty: Score penalty in log2(O/E) units.
+        penalty: Score penalty in frequency-score units.
         max_size: Maximum TAD length in bins.
 
     Returns:
         Root TAD nodes of the selected forest, ordered left to right.
     """
-    n_bins = log_oe.n_bins
+    n_bins = score.values.n_bins
     if n_bins < 2 or not allowed_pairs or max_size <= 0:
         LOG.debug("Selected 0 root TADs")
         return []
@@ -126,8 +124,7 @@ def call_forest(
                     child_choice = candidate_left
 
             if (left_index, right_index) in allowed_index_pairs:
-                length = right_bin - left_bin + 1
-                total_sum = prefix.diagonal_block_sum(left_bin, right_bin)
+                total_sum, total_count = score.block_stats(left_bin, right_bin)
 
                 # Exclude the union of child TAD squares.
                 child_index_intervals, child_bin_intervals = _child_intervals(
@@ -138,34 +135,36 @@ def call_forest(
                     boundary_bins,
                 )
                 children_sum = 0.0
-                children_count = 0
+                children_count = 0.0
                 previous_child_end: int | None = None
                 for child_start, child_end in child_bin_intervals:
-                    children_sum += prefix.diagonal_block_sum(child_start, child_end)
-                    children_count += (child_end - child_start + 1) ** 2
+                    child_sum, child_count = score.block_stats(child_start, child_end)
+                    children_sum += child_sum
+                    children_count += child_count
                     if previous_child_end is not None and child_start == previous_child_end:
                         # Adjacent children share one boundary bin and therefore one
                         # diagonal cell, which must be added back only once.
-                        children_sum -= float(log_oe.values[child_start, 0])
-                        children_count -= 1
+                        shared_score, shared_weight = score.diagonal_cell(child_start)
+                        children_sum -= shared_score
+                        children_count -= shared_weight
                     previous_child_end = child_end
 
-                exclusive_count = length * length - children_count
-                if exclusive_count > 0:
+                exclusive_count = total_count - children_count
+                if exclusive_count > 0.0:
                     exclusive_mean = (total_sum - children_sum) / exclusive_count
                 else:
                     exclusive_mean = 0.0
 
                 flank_means: list[float] = []
                 for side in ("left", "right"):
-                    flank_sum, flank_count = prefix.flank_stats(left_bin, right_bin, side)
-                    if flank_count > 0:
+                    flank_sum, flank_count = score.flank_stats(left_bin, right_bin, side)
+                    if flank_count > 0.0:
                         flank_means.append(flank_sum / flank_count)
                 flank_baseline = max(flank_means) if flank_means else 0.0
 
                 own_delta = exclusive_mean - flank_baseline - penalty
 
-                if own_delta > 0.0:
+                if exclusive_count > 0.0 and own_delta > 0.0:
                     children = [nodes[index_pair] for index_pair in child_index_intervals]
                     node = TadNode(
                         start_bin=left_bin,
