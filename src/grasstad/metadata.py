@@ -36,8 +36,8 @@ class RunParameters:
     lsize_bins: int
     merge_radius_bins: int
     ldiff_sd: float
-    penalty_log2_oe: float
-    pseudocount: float
+    penalty_zscore: float
+    noise_scale: float
 
 
 @dataclass(frozen=True)
@@ -109,8 +109,8 @@ def build_document(
             "lsize_bins": parameters.lsize_bins,
             "merge_radius_bins": parameters.merge_radius_bins,
             "ldiff_sd": parameters.ldiff_sd,
-            "penalty_log2_oe": parameters.penalty_log2_oe,
-            "pseudocount": parameters.pseudocount,
+            "penalty_zscore": parameters.penalty_zscore,
+            "noise_scale": parameters.noise_scale,
         },
         "stats": {
             "chromosomes": stats.chromosomes,

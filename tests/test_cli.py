@@ -54,10 +54,31 @@ def test_parser_defaults() -> None:
     assert arguments.mode == "tree"
     assert arguments.min_size == 3
     assert arguments.max_size == 200
-    assert arguments.penalty == pytest.approx(0.24)
+    assert arguments.penalty == pytest.approx(0.1)
+    assert arguments.noise_scale == pytest.approx(0.01)
     assert arguments.merge_radius == 5
     assert arguments.output == "-"
     assert arguments.metadata == "none"
+
+
+def test_parser_accepts_custom_noise_scale() -> None:
+    arguments = build_parser().parse_args(["matrix.mcool", "--noise-scale", "0.0"])
+
+    assert arguments.noise_scale == 0.0
+
+
+def test_invalid_noise_scale_is_an_argument_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for value in ("-0.1", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            main(["matrix.mcool", "--noise-scale", value])
+        assert "--noise-scale must be a nonnegative finite number" in capsys.readouterr().err
+
+
+def test_pseudocount_option_is_no_longer_accepted() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["matrix.mcool", "--pseudocount", "1e-4"])
 
 
 def test_tree_mode_end_to_end(tmp_path: Path) -> None:
@@ -143,8 +164,8 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "lsize_bins": 2,
         "merge_radius_bins": 5,
         "ldiff_sd": 1.0,
-        "penalty_log2_oe": 0.24,
-        "pseudocount": 1.0,
+        "penalty_zscore": 0.1,
+        "noise_scale": 0.01,
     }
     rows = [line.split("\t") for line in lines[2:]]
     assert lines[1].split("\t") == list(HEADER)
@@ -695,7 +716,7 @@ def test_cli_logs_stages_and_emitted_tad_count(
     emitted = [message for message in messages if message.startswith("Emitted ")]
     assert emitted == [f"Emitted {len(rows)} TADs"]
     assert any("Loading contact matrix" in message for message in messages)
-    assert any("Normalizing contact matrix" in message for message in messages)
+    assert any("Calling TADs in tree mode" in message for message in messages)
     assert any("Calling TADs in tree mode" in message for message in messages)
     assert any("Writing TADs" in message for message in messages)
 

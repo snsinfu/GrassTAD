@@ -23,6 +23,12 @@ from grasstad.boundaries import (
     merge_close_boundaries,
 )
 from grasstad.dp import call_forest
+from grasstad.frequency import (
+    DEFAULT_NOISE_SCALE,
+    fill_missing_diagonal_mean,
+    find_informative_bins,
+    frequency_zscore,
+)
 from grasstad.inputs import load_cooler
 from grasstad.matrix import BandedPrefix, MaskedBandedScore
 from grasstad.metadata import (
@@ -32,11 +38,6 @@ from grasstad.metadata import (
     format_document,
     format_header,
     summarize_records,
-)
-from grasstad.normalize import (
-    fill_missing_diagonal_mean,
-    find_informative_bins,
-    normalize_contact_input,
 )
 from grasstad.output import make_record, records_from_forest, write_tsv
 from grasstad.overlap import call_overlap
@@ -132,16 +133,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--penalty",
         type=float,
-        default=0.24,
-        help="TAD penalty in log2(O/E) units. Default: 0.24.",
+        default=0.1,
+        help="TAD penalty in frequency z-score units. Default: 0.1.",
     )
     parser.add_argument(
-        "--pseudocount",
+        "--noise-scale",
         type=float,
-        default=None,
+        default=DEFAULT_NOISE_SCALE,
         help=(
-            "Pseudocount added to observed and expected counts. "
-            "Default: 0.1%% quantile of positive counts."
+            "Additive noise scale relative to the distance-1 diagonal standard deviation: "
+            "tau = noise_scale * sigma_1. Default: 0.01; 0 disables the additive noise term."
         ),
     )
     parser.add_argument(
@@ -178,10 +179,8 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
         parser.error("--merge-radius must be nonnegative")
     if not math.isfinite(arguments.penalty) or arguments.penalty < 0:
         parser.error("--penalty must be a nonnegative finite number")
-    if arguments.pseudocount is not None and (
-        not math.isfinite(arguments.pseudocount) or arguments.pseudocount <= 0
-    ):
-        parser.error("--pseudocount must be a positive finite number")
+    if not math.isfinite(arguments.noise_scale) or arguments.noise_scale < 0:
+        parser.error("--noise-scale must be a nonnegative finite number")
     if arguments.chroms is not None and not _parse_chroms(arguments.chroms):
         parser.error("--chroms must contain at least one chromosome name")
     try:
@@ -230,9 +229,6 @@ def _prepare_chromosome(
     chromosome: ChromosomeData, arguments: argparse.Namespace
 ) -> tuple[np.ndarray, MaskedBandedScore]:
     name = chromosome.info.name
-    log_oe = chromosome.log_oe
-    if log_oe is None:
-        raise ValueError("internal error: chromosome was not normalized")
     informative = find_informative_bins(chromosome.counts)
     frequency = fill_missing_diagonal_mean(chromosome.counts)
     frequency_prefix = BandedPrefix.from_banded(frequency)
@@ -250,8 +246,13 @@ def _prepare_chromosome(
         arguments.merge_radius,
         informative=informative,
     )
+    zscore = frequency_zscore(
+        frequency,
+        informative,
+        noise_scale=arguments.noise_scale,
+    )
     LOG.debug("Prepared boundaries and DP score on %s", name)
-    return minima, MaskedBandedScore.from_mask(log_oe, informative)
+    return minima, MaskedBandedScore.from_mask(zscore, informative)
 
 
 def _call_tree_mode(
@@ -344,8 +345,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             no_balance=arguments.no_balance,
             band_width=2 * arguments.max_size,
         )
-        LOG.info("Normalizing contact matrix")
-        pseudocount = normalize_contact_input(contact_input, pseudocount=arguments.pseudocount)
         LOG.info("Calling TADs in %s mode", arguments.mode)
         if arguments.mode == "tree":
             records = _call_tree_mode(contact_input, arguments)
@@ -373,8 +372,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     lsize_bins=arguments.lsize,
                     merge_radius_bins=arguments.merge_radius,
                     ldiff_sd=arguments.ldiff,
-                    penalty_log2_oe=arguments.penalty,
-                    pseudocount=pseudocount,
+                    penalty_zscore=arguments.penalty,
+                    noise_scale=arguments.noise_scale,
                 ),
                 stats=summarize_records(
                     records,

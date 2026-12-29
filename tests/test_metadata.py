@@ -56,8 +56,8 @@ def make_parameters() -> RunParameters:
         lsize_bins=5,
         merge_radius_bins=5,
         ldiff_sd=1.96,
-        penalty_log2_oe=0.1,
-        pseudocount=1.0,
+        penalty_zscore=0.1,
+        noise_scale=0.01,
     )
 
 
@@ -121,8 +121,8 @@ def test_build_document_contains_resolved_parameters_and_stats() -> None:
             "lsize_bins": 5,
             "merge_radius_bins": 5,
             "ldiff_sd": 1.96,
-            "penalty_log2_oe": 0.1,
-            "pseudocount": 1.0,
+            "penalty_zscore": 0.1,
+            "noise_scale": 0.01,
         },
         "stats": {
             "chromosomes": 2,

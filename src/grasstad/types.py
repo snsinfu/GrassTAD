@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import numpy as np
-
 from grasstad.matrix import BandedMatrix
 
 
@@ -20,8 +18,6 @@ class ChromosomeInfo:
 class ChromosomeData:
     info: ChromosomeInfo
     counts: BandedMatrix
-    expected: np.ndarray | None = None
-    log_oe: BandedMatrix | None = None
 
 
 @dataclass
