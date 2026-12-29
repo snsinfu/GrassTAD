@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from cooltools.api.expected import expected_cis
 
+from grasstad.frequency import fill_missing_diagonal_mean, find_informative_bins
 from grasstad.matrix import BandedMatrix
 from grasstad.types import ContactInput
 
@@ -29,54 +30,6 @@ def compute_default_pseudocount(contact_input: ContactInput) -> float:
         return 1.0
     combined = np.concatenate(positive_values)
     return float(np.quantile(combined, DEFAULT_PSEUDOCOUNT_QUANTILE))
-
-
-def find_informative_bins(counts: BandedMatrix) -> np.ndarray:
-    """Find bins with a finite nonzero observation in the contact band.
-
-    Both the row and column of each band entry are considered because the
-    matrix is stored as an upper-triangular band. Padding beyond the chromosome
-    boundary is ignored.
-
-    Args:
-        counts: Observed contact band for one chromosome.
-
-    Returns:
-        Boolean array of length `counts.n_bins`; `True` marks an informative
-        bin.
-    """
-    informative = np.zeros(counts.n_bins, dtype=bool)
-    for distance in range(counts.band_width + 1):
-        valid_rows = counts.n_bins - distance
-        if valid_rows <= 0:
-            break
-        column = counts.values[:valid_rows, distance]
-        nonzero = np.isfinite(column) & (column != 0)
-        rows = np.flatnonzero(nonzero)
-        if rows.size == 0:
-            continue
-        informative[rows] = True
-        informative[rows + distance] = True
-    return informative
-
-
-def fill_missing_diagonal_mean(counts: BandedMatrix) -> BandedMatrix:
-    """Replace non-finite counts with the finite mean of each distance diagonal."""
-    values = np.array(counts.values, dtype=np.float64, copy=True)
-    for distance in range(counts.band_width + 1):
-        valid_rows = counts.n_bins - distance
-        if valid_rows <= 0:
-            continue
-        column = values[:valid_rows, distance]
-        finite = np.isfinite(column)
-        fill_value = float(np.mean(column[finite])) if np.any(finite) else 0.0
-        column[~finite] = fill_value
-
-    return BandedMatrix(
-        values=values,
-        n_bins=counts.n_bins,
-        band_width=counts.band_width,
-    )
 
 
 def log_oe_from_expected(
