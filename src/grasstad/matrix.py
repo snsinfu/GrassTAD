@@ -138,3 +138,75 @@ class BandedPrefix:
         total = self.upper_rectangle_sum(row0, row1, col0, col1)
         count = (row1 - row0 + 1) * (col1 - col0 + 1)
         return total, count
+
+
+@dataclass(frozen=True)
+class MaskedBandedScore:
+    """Banded score with a binary valid-cell mask and matching prefixes."""
+
+    values: BandedMatrix
+    prefix: BandedPrefix
+    weights: BandedMatrix
+    weight_prefix: BandedPrefix
+
+    @classmethod
+    def from_mask(cls, score: BandedMatrix, informative: np.ndarray) -> MaskedBandedScore:
+        """Build a masked score from a band and informative-bin mask.
+
+        A band cell `(i, j)` is valid only when both endpoint bins are
+        informative. Invalid cells contribute zero to score sums and counts.
+        """
+        mask = np.asarray(informative)
+        if mask.ndim != 1 or mask.shape[0] != score.n_bins:
+            raise ValueError("informative must be a 1D array with length n_bins")
+        if mask.dtype != np.bool_:
+            raise ValueError("informative must be a boolean array")
+
+        weights_values = np.zeros_like(score.values, dtype=np.float64)
+        for distance in range(score.band_width + 1):
+            valid_rows = score.n_bins - distance
+            if valid_rows <= 0:
+                break
+            valid = mask[:valid_rows] & mask[distance : score.n_bins]
+            weights_values[:valid_rows, distance] = valid.astype(np.float64)
+
+        masked_values = np.array(score.values, dtype=np.float64, copy=True)
+        masked_values[weights_values == 0.0] = 0.0
+        values = BandedMatrix(
+            values=masked_values,
+            n_bins=score.n_bins,
+            band_width=score.band_width,
+        )
+        weights = BandedMatrix(
+            values=weights_values,
+            n_bins=score.n_bins,
+            band_width=score.band_width,
+        )
+        return cls(
+            values=values,
+            prefix=BandedPrefix.from_banded(values),
+            weights=weights,
+            weight_prefix=BandedPrefix.from_banded(weights),
+        )
+
+    def block_stats(self, start: int, end: int) -> tuple[float, float]:
+        """Return score sum and valid-cell count for a symmetric block."""
+        return (
+            self.prefix.diagonal_block_sum(start, end),
+            self.weight_prefix.diagonal_block_sum(start, end),
+        )
+
+    def flank_stats(self, start: int, end: int, side: str) -> tuple[float, float]:
+        """Return score sum and valid-cell count for one flanking block."""
+        total, _ = self.prefix.flank_stats(start, end, side)
+        weight_total, _ = self.weight_prefix.flank_stats(start, end, side)
+        return total, weight_total
+
+    def diagonal_cell(self, bin_index: int) -> tuple[float, float]:
+        """Return score and validity of the diagonal cell at `bin_index`."""
+        if not 0 <= bin_index < self.values.n_bins:
+            return 0.0, 0.0
+        return (
+            float(self.values.values[bin_index, 0]),
+            float(self.weights.values[bin_index, 0]),
+        )

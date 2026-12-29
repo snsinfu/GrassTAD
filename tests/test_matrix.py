@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from grasstad.matrix import BandedMatrix, BandedPrefix
+from grasstad.matrix import BandedMatrix, BandedPrefix, MaskedBandedScore
 
 
 def make_symmetric_dense(n_bins: int, seed: int = 0) -> np.ndarray:
@@ -114,3 +114,58 @@ def test_truncated_band_ignores_outside_band() -> None:
         sum(dense[row, col] for row in range(1, 5) for col in range(2, 7) if col >= row)
     )
     assert prefix.diagonal_block_sum(0, 4) == pytest.approx(dense[:5, :5].sum())
+
+
+def test_masked_score_block_stats_exclude_invalid_bins() -> None:
+    dense = make_symmetric_dense(6, seed=4)
+    score = MaskedBandedScore.from_mask(
+        make_banded(dense, band_width=5),
+        np.array([True, False, True, True, False, True], dtype=bool),
+    )
+
+    informative = np.array([True, False, True, True, False, True], dtype=bool)
+    for start, end in [(0, 2), (1, 4), (2, 5)]:
+        valid = informative[start : end + 1]
+        expected = dense[start : end + 1, start : end + 1][np.ix_(valid, valid)].sum()
+        total, count = score.block_stats(start, end)
+        assert total == pytest.approx(expected)
+        assert count == pytest.approx(valid.sum() ** 2)
+
+
+def test_masked_score_flank_stats_and_diagonal_cell() -> None:
+    dense = make_symmetric_dense(7, seed=5)
+    informative = np.array([True, True, False, True, True, True, True], dtype=bool)
+    score = MaskedBandedScore.from_mask(
+        make_banded(dense, band_width=6),
+        informative,
+    )
+
+    start, end = 3, 5
+    length = end - start + 1
+    row0 = max(0, start - length)
+    row1 = start - 1
+    valid_rows = informative[row0 : row1 + 1]
+    valid_cols = informative[start : end + 1]
+    expected = dense[row0 : row1 + 1, start : end + 1][
+        np.ix_(valid_rows, valid_cols)
+    ].sum()
+    total, count = score.flank_stats(start, end, "left")
+    assert total == pytest.approx(expected)
+    assert count == pytest.approx(valid_rows.sum() * valid_cols.sum())
+
+    value, weight = score.diagonal_cell(4)
+    assert value == pytest.approx(dense[4, 4])
+    assert weight == 1.0
+    value, weight = score.diagonal_cell(2)
+    assert value == 0.0
+    assert weight == 0.0
+
+
+def test_masked_score_rejects_invalid_mask() -> None:
+    dense = make_symmetric_dense(3)
+    score = make_banded(dense, band_width=2)
+
+    with pytest.raises(ValueError, match="informative"):
+        MaskedBandedScore.from_mask(score, np.array([True, False]))
+    with pytest.raises(ValueError, match="boolean"):
+        MaskedBandedScore.from_mask(score, np.array([1, 0, 1]))
