@@ -7,7 +7,7 @@ and row `n_bins - 1` are chromosome endpoint bins.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from logging import getLogger
 
 import numpy as np
@@ -400,11 +400,13 @@ def scale_boundaries(minima: np.ndarray, scale_index: int, n_bins: int) -> list[
 def pairs_for_scale(
     boundaries: Sequence[int],
     n_bins: int,
-    min_size: int,
-    max_size: int,
     max_neighbor_rank: int = 5,
 ) -> set[tuple[int, int]]:
-    """Mark allowed boundary pairs for one window scale."""
+    """Mark geometric boundary pairs for one window scale.
+
+    Pairs are not filtered by TAD size; the tree DP enforces minimum and
+    maximum emitted interval length.
+    """
     if n_bins < 2:
         return set()
 
@@ -412,10 +414,7 @@ def pairs_for_scale(
     pairs: set[tuple[int, int]] = set()
 
     def add_pair(left: int, right: int) -> None:
-        if left >= right:
-            return
-        length = right - left + 1
-        if min_size <= length <= max_size:
+        if left < right:
             pairs.add((left, right))
 
     count = len(unique_boundaries)
@@ -431,14 +430,26 @@ def pairs_for_scale(
     return pairs
 
 
+def filter_pairs_by_size(
+    pairs: Iterable[tuple[int, int]],
+    min_size: int,
+    max_size: int,
+) -> set[tuple[int, int]]:
+    """Keep pairs whose inclusive interval length is within the size range."""
+    filtered: set[tuple[int, int]] = set()
+    for left, right in pairs:
+        length = right - left + 1
+        if left < right and min_size <= length <= max_size:
+            filtered.add((left, right))
+    return filtered
+
+
 def build_pairs_by_scale(
     minima: np.ndarray,
     n_bins: int,
-    min_size: int,
-    max_size: int,
     max_neighbor_rank: int = 5,
 ) -> list[set[tuple[int, int]]]:
-    """Build allowed boundary pairs separately for each window scale."""
+    """Build geometric boundary pairs separately for each window scale."""
     if minima.ndim != 2:
         raise ValueError("minima must be a 2D array")
     if minima.shape[0] != n_bins:
@@ -451,8 +462,6 @@ def build_pairs_by_scale(
             pairs_for_scale(
                 boundaries,
                 n_bins,
-                min_size,
-                max_size,
                 max_neighbor_rank=max_neighbor_rank,
             )
         )
@@ -464,20 +473,18 @@ def build_pairs_by_scale(
 def build_candidate_pairs(
     minima: np.ndarray,
     n_bins: int,
-    min_size: int,
-    max_size: int,
     max_neighbor_rank: int = 5,
 ) -> set[tuple[int, int]]:
-    """Build multi-scale candidate boundary pairs.
+    """Build multi-scale geometric boundary pairs.
 
     Pairs are marked within each window scale and then combined across scales.
+    Size filtering is left to the caller so tree mode can use unfiltered pairs
+    for partition fillers and a hidden whole-chromosome root.
 
     Args:
         minima: Boolean minima array with shape `(n_bins, max_size)`.
         n_bins: Number of bins on the chromosome.
-        min_size: Minimum inclusive interval length in bins.
-        max_size: Maximum inclusive interval length in bins.
-        max_neighbor_rank: Maximum rank difference for pairing minima at one scale.
+        max_neighbor_rank: Maximum neighbor count for pairing minima at one scale.
 
     Returns:
         Set of allowed `(left_bin, right_bin)` boundary pairs.
@@ -487,8 +494,6 @@ def build_candidate_pairs(
     for scale_pairs in build_pairs_by_scale(
         minima,
         n_bins,
-        min_size,
-        max_size,
         max_neighbor_rank=max_neighbor_rank,
     ):
         pairs.update(scale_pairs)

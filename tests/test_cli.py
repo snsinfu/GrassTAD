@@ -64,7 +64,7 @@ def test_parser_defaults() -> None:
     assert arguments.minima_prominence == pytest.approx(1.96)
     assert arguments.penalty == pytest.approx(0.1)
     assert arguments.noise_scale == pytest.approx(0.01)
-    assert arguments.merge_radius == 5
+    assert arguments.merge_radius == 0
     assert arguments.max_neighbor_rank == 5
     assert arguments.output == "-"
     assert arguments.metadata == "none"
@@ -159,6 +159,8 @@ def test_tree_mode_end_to_end(tmp_path: Path) -> None:
     assert len({row[7] for row in rows}) == len(rows)
     assert all(int(row[1]) < int(row[2]) for row in rows)
     assert min(int(row[9]) for row in rows) == 1
+    sizes = [int(row[4]) - int(row[3]) + 1 for row in rows]
+    assert all(3 <= size <= 8 for size in sizes)
 
 
 def test_metadata_header_precedes_tsv_and_records_resolved_run(
@@ -208,7 +210,7 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "max_size_bins": 8,
         "minima_rank_radius": 2,
         "minima_prominence_sd": 1.0,
-        "merge_radius_bins": 5,
+        "merge_radius_bins": 0,
         "max_neighbor_rank": 3,
         "penalty_zscore": 0.1,
         "noise_scale": 0.01,
@@ -509,6 +511,8 @@ def test_overlap_mode_end_to_end(tmp_path: Path) -> None:
     assert all(row[8] == "NA" for row in rows)
     assert all(row[9] == "1" for row in rows)
     assert len({row[7] for row in rows}) == len(rows)
+    sizes = [int(row[4]) - int(row[3]) + 1 for row in rows]
+    assert all(3 <= size <= 10 for size in sizes)
 
 
 def test_tree_and_overlap_modes_use_merged_boundaries(
@@ -586,32 +590,24 @@ def test_tree_and_overlap_modes_pass_max_neighbor_rank(
     def capture_tree(
         minima: np.ndarray,
         n_bins: int,
-        min_size: int,
-        max_size: int,
         max_neighbor_rank: int = 5,
     ) -> set[tuple[int, int]]:
         calls.append(("tree", max_neighbor_rank))
         return original_tree(
             minima,
             n_bins,
-            min_size,
-            max_size,
             max_neighbor_rank=max_neighbor_rank,
         )
 
     def capture_overlap(
         minima: np.ndarray,
         n_bins: int,
-        min_size: int,
-        max_size: int,
         max_neighbor_rank: int = 5,
     ) -> list[set[tuple[int, int]]]:
         calls.append(("overlap", max_neighbor_rank))
         return original_overlap(
             minima,
             n_bins,
-            min_size,
-            max_size,
             max_neighbor_rank=max_neighbor_rank,
         )
 

@@ -19,10 +19,11 @@ from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
     compute_boundary_scores,
+    filter_pairs_by_size,
     find_scale_minima,
     merge_close_boundaries,
 )
-from grasstad.dp import call_forest
+from grasstad.dp import call_partition
 from grasstad.frequency import (
     DEFAULT_NOISE_SCALE,
     fill_missing_diagonal_mean,
@@ -158,10 +159,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--merge-radius",
         type=int,
-        default=5,
+        default=0,
         help=(
-            "Radius in bins for merging nearby boundary minima across scales; "
-            "0 disables. Default: 5."
+            "Optional radius in bins for merging nearby boundary minima across scales; "
+            "0 disables. Default: 0."
         ),
     )
     parser.add_argument(
@@ -283,15 +284,14 @@ def _call_tree_mode(
         pairs = build_candidate_pairs(
             minima,
             chromosome.info.n_bins,
-            arguments.min_size,
-            arguments.max_size,
             max_neighbor_rank=arguments.max_neighbor_rank,
         )
-        LOG.debug("Calling TAD forest on %s", name)
-        roots = call_forest(
+        LOG.debug("Calling partition TAD tree on %s", name)
+        roots = call_partition(
             score,
             pairs,
             penalty=arguments.penalty,
+            min_size=arguments.min_size,
             max_size=arguments.max_size,
         )
         chromosome_records, next_tad_id = records_from_forest(
@@ -313,13 +313,18 @@ def _call_overlap_mode(
         name = chromosome.info.name
         LOG.info("Calling overlap TADs on %s (%d bins)", name, chromosome.info.n_bins)
         minima, score = _prepare_chromosome(chromosome, arguments)
-        pairs_by_scale = build_pairs_by_scale(
-            minima,
-            chromosome.info.n_bins,
-            arguments.min_size,
-            arguments.max_size,
-            max_neighbor_rank=arguments.max_neighbor_rank,
-        )
+        pairs_by_scale = [
+            filter_pairs_by_size(
+                pairs,
+                arguments.min_size,
+                arguments.max_size,
+            )
+            for pairs in build_pairs_by_scale(
+                minima,
+                chromosome.info.n_bins,
+                max_neighbor_rank=arguments.max_neighbor_rank,
+            )
+        ]
         LOG.debug("Calling overlapping domains on %s", name)
         domains = call_overlap(
             score,

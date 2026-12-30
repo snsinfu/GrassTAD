@@ -7,6 +7,7 @@ from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
     compute_boundary_scores,
+    filter_pairs_by_size,
     find_scale_minima,
     merge_close_boundaries,
     pairs_for_scale,
@@ -202,41 +203,46 @@ def test_scale_boundaries_and_candidate_pairs() -> None:
     assert scale_boundaries(minima, 0, n_bins=11) == [0, 3, 7, 10]
     assert scale_boundaries(minima, 1, n_bins=11) == [0, 5, 8, 10]
 
-    first_scale_pairs = pairs_for_scale([0, 3, 7, 10], n_bins=11, min_size=3, max_size=8)
+    first_scale_pairs = pairs_for_scale([0, 3, 7, 10], n_bins=11)
     assert first_scale_pairs == {
         (0, 3),
         (0, 7),
+        (0, 10),
         (3, 7),
         (3, 10),
         (7, 10),
     }
 
-    pairs_by_scale = build_pairs_by_scale(minima, n_bins=11, min_size=3, max_size=8)
+    pairs_by_scale = build_pairs_by_scale(minima, n_bins=11)
     assert pairs_by_scale[0] == first_scale_pairs
     assert (0, 5) in pairs_by_scale[1]
     assert (0, 5) not in pairs_by_scale[0]
 
-    combined = build_candidate_pairs(minima, n_bins=11, min_size=3, max_size=8)
+    combined = build_candidate_pairs(minima, n_bins=11)
     assert combined == pairs_by_scale[0] | pairs_by_scale[1]
 
 
-def test_pairs_for_scale_respects_rank_limit_and_size_range() -> None:
+def test_pairs_for_scale_respects_rank_limit_and_unfiltered_endpoint_pairs() -> None:
     boundaries = list(range(11))
-    pairs = pairs_for_scale(
-        boundaries,
-        n_bins=11,
-        min_size=3,
-        max_size=7,
-        max_neighbor_rank=2,
-    )
+    pairs = pairs_for_scale(boundaries, n_bins=11, max_neighbor_rank=2)
 
     assert (1, 3) in pairs
     assert (1, 4) not in pairs
     assert (0, 4) in pairs
     assert (0, 3) in pairs
-    assert (0, 10) not in pairs
-    assert (0, 1) not in pairs
+    assert (0, 10) in pairs
+    assert (0, 1) in pairs
     assert (3, 9) not in pairs
+
+
+def test_filter_pairs_by_size() -> None:
+    pairs = {(0, 1), (0, 3), (0, 10), (3, 7), (7, 10)}
+
+    assert filter_pairs_by_size(pairs, min_size=3, max_size=7) == {
+        (0, 3),
+        (3, 7),
+        (7, 10),
+    }
 
 
 def reference_scale_minima(
@@ -527,7 +533,7 @@ def test_small_chromosome_cases() -> None:
     scores_one = compute_boundary_scores(band_one, max_size=2)
     assert scores_one.shape == (1, 2)
     assert scale_boundaries(np.zeros((1, 2), dtype=bool), 0, 1) == [0]
-    assert pairs_for_scale([0], n_bins=1, min_size=1, max_size=2) == set()
+    assert pairs_for_scale([0], n_bins=1) == set()
 
     scores_two = np.zeros((2, 2))
     assert not np.any(find_scale_minima(scores_two, minima_rank_radius=1, minima_prominence=1.96))
