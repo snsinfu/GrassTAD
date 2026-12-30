@@ -31,19 +31,23 @@ every score used below depends on contacts at distance at most `2 * max_size`:
 
 If the cooler input has a balancing-weight column and balancing is enabled, the
 observed count on a cell is the balanced value
-`weight[i] * count[i, j] * weight[j]`. Otherwise it is the raw count. Let `F`
-be the filled observed frequency band: non-finite values on diagonal `d` are
-replaced by the finite mean of the same valid portion of diagonal `d`, or by
-zero if that diagonal has no finite value. Sparse absent entries are real zero
-counts and stay zero. Only valid cells with `i + d < L` belong to diagonal `d`;
-band padding beyond the chromosome is ignored.
+`weight[i] * count[i, j] * weight[j]`. Otherwise it is the raw count.
 
-Before missing-value filling, identify **uninformative bins** from the selected
-count band. A bin is uninformative when neither its band row nor its band
-column contains a finite nonzero value within the valid portion of the band.
-This per-bin mask is used by boundary detection and by domain-DP scoring. A
-band cell `(i, j)` is valid for domain DP scoring only when both endpoint bins
-`i` and `j` are informative.
+A Hi-C map can contain bins with no information, which GrassTAD calls
+**uninformative bins**. These are identified from the selected count band: a
+bin is uninformative when neither its band row nor its band column contains a
+finite nonzero value within the valid portion of the band. This per-bin mask is
+used by boundary detection and by domain-DP scoring. A band cell `(i, j)` is
+valid for boundary block statistics and domain-DP scoring only when both
+endpoint bins `i` and `j` are informative.
+
+Even informative bins can contain non-finite cells, for example due to
+balancing. To construct the observed frequency band used by the scores,
+non-finite values on diagonal `d` are replaced by the finite mean of the same
+valid portion of diagonal `d`, or by zero if that diagonal has no finite value.
+Sparse absent entries are real zero counts and stay zero. Only valid cells with
+`i + d < L` belong to diagonal `d`; band padding beyond the chromosome is
+ignored. Denote the resulting filled observed frequency band by `F`.
 
 A candidate TAD is an interval `[a, b]` of bins inclusive, with length
 `l = b - a + 1`. Boundaries `a` and `b` are boundary bins. Adjacent TADs may
@@ -57,13 +61,12 @@ statistic.
 ### 2.1 Boundary frequency matrix
 
 Boundary block scores use the filled observed frequency band `F` from section
-1. Uninformative bins are excluded from local-minimum candidate positions,
-sigma estimation, and local-minimum neighborhoods. Their cells still enter
-boundary block averages as ordinary entries. Chromosome endpoint bins `0` and
-`L - 1` remain unconditional boundary candidates.
-
-Domain DP scores use the damped frequency z-score `Z` from section 3 instead
-of `F`.
+1. A filled value is used only when both of its endpoint bins are informative.
+Cells with an uninformative endpoint bin are excluded from boundary block sums
+and valid-cell counts, regardless of their filled value. Uninformative bins
+are also excluded from local-minimum candidate positions, sigma estimation, and
+local-minimum neighborhoods. Chromosome endpoint bins `0` and `L - 1` remain
+unconditional boundary candidates.
 
 ### 2.2 Multi-scale boundary statistic
 
@@ -76,93 +79,87 @@ w_L = min(i, w)
 w_R = min(L - 1 - i, w)
 ```
 
-The boundary statistic is the average of the block spanning the boundary,
-excluding the boundary bin itself from both flanks:
+Following OnTAD, the block spanning the boundary excludes the boundary bin
+itself from both flanks:
 
 ```text
-S_w(i) = mean of F[r, c]
-         for r in [i - w_L, i - 1]
-         and c in [i + 1, i + w_R]
+rows r in [i - w_L, i - 1]
+cols c in [i + 1, i + w_R]
 ```
 
-The block is divided by its actual area `w_L * w_R`. Truncating `w_L` and
-`w_R` at chromosome edges handles short edge windows. Small values of
-`S_w(i)` indicate strong separation between the left and right flanks and
+Truncating `w_L` and `w_R` at chromosome edges handles short edge windows. Let
+`V_w(i)` be the set of valid cells `(r, c)` in this block, where a cell is
+valid when both bins `r` and `c` are informative. The boundary statistic is the
+mean over valid cells:
+
+```text
+S_w(i) = (sum of F[r, c] over (r, c) in V_w(i)) / |V_w(i)|
+```
+
+Cells touching an uninformative bin do not enter either the numerator or the
+denominator. If `V_w(i)` is empty, `S_w(i)` is undefined (`NaN`). Small values
+of `S_w(i)` indicate strong separation between the left and right flanks and
 therefore candidate boundaries. Endpoint bins `0` and `L - 1` have zero
 scores.
 
 ### 2.3 Local minima
 
-For clarity, first assume that every bin is informative. The candidate
-boundary axis then contains all internal bins `1 <= i <= L - 2`. Define the
-neighborhood around `i` with half-width `lsize` as:
+For each window `w`, define the eligible internal boundary axis:
 
 ```text
-N(i) = {k : max(1, i - lsize) <= k <= min(L - 2, i + lsize)}
+B_w = [i : 1 <= i <= L - 2, bin i is informative, and S_w(i) is finite]
 ```
 
-A boundary `i` is a local minimum when it is a strict, prominent minimum in
-`N(i)`:
+The score must be finite at that scale. A bin with an undefined score in one
+scale can still be eligible in another scale. If `|B_w| < 2`, no internal
+minima are found for that window. Otherwise:
 
 ```text
-1. S_w(i) < S_w(k)   for all k in N(i), k != i
-2. max_{k in N(i)} S_w(k) - S_w(i) >= ldiff * sigma_w
-```
-
-Here `sigma_w` is the standard deviation of the first differences
-`D_w(i) = S_w(i + 1) - S_w(i)` along the internal boundary axis. If
-`sigma_w == 0`, no internal minima are found for that window.
-
-Uninformative bins are excluded as candidate positions from the boundary
-axis: they are not included when estimating `sigma_w` and cannot be local
-minima. Their contacts still enter `S_w` at other bins as ordinary matrix
-entries. Precisely, let
-
-```text
-B = [i : 1 <= i <= L - 2 and bin i is informative]
-```
-
-If `|B| < 2`, no internal minima are found. Otherwise, for each window `w`:
-
-```text
-D_w(j) = S_w(B[j]) - S_w(B[j - 1])   for j = 1, ..., |B| - 1
+D_w(j) = S_w(B_w[j]) - S_w(B_w[j - 1])   for j = 1, ..., |B_w| - 1
 sigma_w = sqrt(mean((D_w - mean(D_w))^2))
-N(j) = {k : max(0, j - lsize) <= k <= min(|B| - 1, j + lsize)}
+N_w(j) = {k : max(0, j - lsize) <= k <= min(|B_w| - 1, j + lsize)}
 ```
 
-and `B[j]` is a local minimum when:
+If `sigma_w == 0`, no internal minima are found for that window. Otherwise
+`B_w[j]` is a local minimum when it is a strict, prominent minimum in
+`N_w(j)`:
 
 ```text
-1. S_w(B[j]) < S_w(B[k])   for all k in N(j), k != j
-2. max_{k in N(j)} S_w(B[k]) - S_w(B[j]) >= ldiff * sigma_w
+1. S_w(B_w[j]) < S_w(B_w[k])   for all k in N_w(j), k != j
+2. max_{k in N_w(j)} S_w(B_w[k]) - S_w(B_w[j]) >= ldiff * sigma_w
 ```
 
-Chromosome endpoint bins `0` and `L - 1` are always candidate boundaries.
+An undefined score is not included in sigma or neighborhoods and cannot be a
+local minimum. Chromosome endpoint bins `0` and `L - 1` are always candidate
+boundaries.
 
 ### 2.4 Cross-scale boundary merging
 
 Nearby boundary minima from different scales are merged into representatives
-before candidate-pair construction. Merging uses the same eligible boundary
-list `B` and scale standard deviations `sigma_w` as local-minimum detection.
+before candidate-pair construction. Merging uses the same per-scale eligible
+boundary lists `B_w` and scale standard deviations `sigma_w` as local-minimum
+detection.
 
 For each unique internal bin that is a minimum at one or more scales:
 
 ```text
 support(i) = number of scales where i is a local minimum
-prominence_w(i) = (max_{k in N(j_i)} S_w(B[k]) - S_w(i)) / sigma_w
+prominence_w(i) = (max_{k in N_w(j_i)} S_w(B_w[k]) - S_w(i)) / sigma_w
 max_prominence(i) = max prominence_w(i) over scales where i is a minimum
 ```
 
-Here `j_i` is the rank of bin `i` in `B`, and `N(j_i)` is its rank
-neighborhood.
+Here `j_i` is the rank of bin `i` in `B_w`, and `N_w(j_i)` is its rank
+neighborhood in the same scale.
 
 Candidates are ordered by descending `support`, then descending
 `max_prominence`, then ascending bin index. Walking this order, a candidate is
 suppressed when it is within merge radius `R` bins of an already selected
-representative; otherwise it is selected. Suppressed minima transfer their
-flags to the nearest selected representative, with ties favoring the
-higher-priority representative. The suppressed bin's own flags are cleared.
-The default radius is `R = 5`; `R = 0` disables merging.
+representative; otherwise it is selected. Suppressed minima transfer each
+scale flag to the nearest selected representative within `R` that is eligible
+(finite score) at that scale, with ties favoring the higher-priority
+representative. If no selected representative within `R` is eligible at that
+scale, the flag is dropped. The suppressed bin's own flags are cleared. The
+default radius is `R = 5`; `R = 0` disables merging.
 
 Merging is cross-scale, so a boundary supported by several scales can replace
 nearby one-scale minima. With `lsize = 5` and `R = 5`, selected representative
@@ -196,10 +193,10 @@ term and explicit uninformative-bin masking.
 ### 3.1 Damped frequency z-score
 
 For each distance `d` (`0 <= d <= band_width`), compute the mean `mu_d` and
-population variance `var_d` over valid cells on that diagonal. A cell is valid
-for scoring only when both of its endpoint bins are informative and the cell
-is finite. Let `sigma_1` be the population standard deviation of valid cells on
-distance diagonal `1`, and let `noise_scale` be the user-configured
+variance `var_d` over valid cells on that diagonal. A cell is valid for scoring
+only when both of its endpoint bins are informative and the cell is finite. Let
+`sigma_1` be the standard deviation of valid cells on distance diagonal `1`,
+and let `noise_scale` be the user-configured
 `--noise-scale` value (default `0.01`). Define:
 
 ```text
@@ -373,8 +370,8 @@ true overlaps in flat overlap mode still overlap as intended.
 
 ## 7. Complexity
 
-The banded matrix, binary validity band, and their banded prefix sums require
-`O(L * max_size)` memory per chromosome. Boundary statistics require
-`O(L * max_size)` block queries. The dynamic programming is restricted to
-allowed candidate pairs and maximum interval length, avoiding dense `L x L`
-scoring tables.
+The banded matrix, masked value and validity prefixes for boundary detection
+and DP, and their partial-sum bands require `O(L * max_size)` memory per
+chromosome. Boundary statistics require `O(L * max_size)` block queries. The
+dynamic programming is restricted to allowed candidate pairs and maximum
+interval length, avoiding dense `L x L` scoring tables.
