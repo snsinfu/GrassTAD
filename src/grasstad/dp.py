@@ -192,21 +192,22 @@ def call_partition(
         exclusive_sum, exclusive_count = _exclusive_stats(score, start_bin, end_bin, children)
         if exclusive_count > 0.0:
             exclusive_mean = exclusive_sum / exclusive_count
-            own_delta = exclusive_mean - _flank_baseline(score, start_bin, end_bin) - penalty
+            delta = exclusive_mean - _flank_baseline(score, start_bin, end_bin) - penalty
         else:
             exclusive_mean = 0.0
-            own_delta = float("-inf")
+            delta = float("-inf")
 
-        if exclusive_count > 0.0 and own_delta > 0.0:
+        full_score = best_sum + delta
+        if full_score > 0.0:
             node = TadNode(
                 start_bin=start_bin,
                 end_bin=end_bin,
                 mean=float(exclusive_mean),
-                score=float(own_delta),
+                score=float(full_score),
                 children=children,
             )
             return _PartitionResult(
-                score=float(best_sum + own_delta),
+                score=float(full_score),
                 node=node,
                 emitted_nodes=[node],
             )

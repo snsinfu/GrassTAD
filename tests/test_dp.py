@@ -48,7 +48,7 @@ def test_partition_parent_keeps_partition_children_and_exclusive_mean() -> None:
     parent = roots[0]
     assert node_signature(parent) == (1, 10)
     assert parent.mean == pytest.approx(0.8)
-    assert parent.score == pytest.approx(0.7)
+    assert parent.score == pytest.approx(sum(child.score for child in parent.children) + 0.7)
     assert [node_signature(child) for child in parent.children] == [(1, 5), (5, 10)]
     for child in parent.children:
         assert child.mean == pytest.approx(1.0)
