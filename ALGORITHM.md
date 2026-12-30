@@ -10,7 +10,6 @@ dynamic program. The main differences from OnTAD are:
 - Uninformative bins are masked consistently through boundary detection,
   domain scoring, and DP block statistics.
 - Domain scoring uses a damped frequency z-score.
-- A parent TAD is accepted based on its own exclusive score.
 - Matrix storage and dynamic programming are restricted to a diagonal band to
   save memory.
 - A separate flat mode reports overlapping domains without a hierarchy.
@@ -236,10 +235,9 @@ ignored. If neither flank has valid cells, the neutral baseline `0` is used.
 ## 4. Partition-recursion DP
 
 This stage uses the damped frequency z-score `Z` (section 3) and a
-partition-recursion DP over geometric candidate pairs. Its recursion follows
-OnTAD's approach, with the scoring and emission changes described below.
+partition-recursion DP over geometric candidate pairs.
 
-### 4.1 Exclusive mean and interval score
+### 4.1 Residual score
 
 For a candidate interval `[a, b]` with length `l = b - a + 1`, its children are
 formed by partitioning `[a, b]` into adjacent candidate intervals that share
@@ -262,59 +260,65 @@ If neither flank has valid cells, the flank baseline is the neutral value `0`.
 Otherwise the flank baseline is the larger of the available left and right
 flank means.
 
-The own score of interval `[a, b]` is:
+The residual score of interval `[a, b]` is:
 
 ```text
-own_delta(a, b) = exclusive_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
+delta(a, b) = exclusive_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
 ```
 
 All means in this section are computed over valid cells only; cells involving
 uninformative bins do not contribute.
 
-### 4.2 Own-score threshold and partition recursion
+### 4.2 Full score
 
-OnTAD emits a parent when its total score, including descendant scores, is
-positive. GrassTAD instead checks only `own_delta`, which measures the parent's
-residual contacts after child blocks are removed against the flanking regions.
+The full score of interval `[a, b]` is its residual score plus the total score
+of its selected child partition:
 
-An interval `[a, b]` is emitted as a TAD only when it has valid exclusive cells
-and `own_delta(a, b) > 0`. Otherwise the interval is not emitted and its
-emitted children are promoted to the caller's level.
+```text
+score(a, b) = sum(child score) + delta(a, b)
+```
 
-Under partition recursion the two rules are equivalent for the emitted
-hierarchy: a weak parent with `own_delta <= 0` has a total score no larger than
-its child partition, so replacing the parent by its partition segments always
-scores better in an enclosing partition. A weak parent is therefore never
-selected, and strong children cannot carry it.
+An interval `[a, b]` is emitted as a TAD when its score is positive. Otherwise
+the interval is not emitted and its emitted children are promoted to the
+caller's level.
 
-### 4.3 Partition DP and hidden chromosome root
+A parent with negative `delta` has a lower score than its child partition.
+Replacing the parent by its child partition therefore scores better in an
+enclosing partition, so partition recursion prefers the children and a weak
+parent is not selected.
+
+### 4.3 Partition DP
+
+The partition DP evaluates each allowed interval once and chooses the child
+partition with the best total subtree score. The score of the interval then
+combines that child partition score with the interval's residual score.
 
 Candidate intervals are evaluated in increasing boundary-index span so every
 child interval result is available before its parent. For an allowed interval
 `[a, b]`, a prefix partition DP over the candidate boundaries inside `[a, b]`
-selects adjacent allowed segments maximizing total subtree score. The whole
-interval is an implicit zero-score segment that represents selecting no
-children. Ties prefer the leftmost split, so a zero-score partition selects no
-children.
+selects adjacent allowed segments maximizing total subtree score.
 
-After selecting its child partition, each interval is handled according to
-its span. Intervals shorter than `min_size` cannot emit and cannot contain
-valid emitted descendants. Intervals longer than `max_size` are non-emitting
-filler intervals: they recurse and promote valid emitted descendants, but
-never appear in output. This allows gaps between top-level roots and inside
-the chromosome root without losing valid TADs. Intervals within
-`min_size..max_size` compute the partition, exclusive mean, flank baseline,
-and `own_delta`: if the exclusive region has valid cells and `own_delta > 0`,
-the interval is emitted with `tad_score = own_delta`,
-`tad_mean = exclusive_mean`, and the selected partition nodes as children;
-otherwise its emitted children are promoted to the caller's level.
+The interval itself is also an implicit zero-score option that selects no
+children. Ties prefer the leftmost split, so when every partition scores zero,
+the no-children option wins.
+
+Intervals shorter than `min_size` or longer than `max_size` are not emitted.
+Shorter intervals cannot contain emitted descendants. Longer intervals still
+recurse, and their valid emitted descendants are promoted to the caller. This
+allows gaps between top-level roots and inside the chromosome root.
+
+An interval within the size range is emitted when its score is positive, with
+`tad_score = score`, `tad_mean = exclusive_mean`, and the selected partition
+nodes as children. Otherwise, its emitted children are promoted to the caller's
+level.
 
 The whole chromosome `[0, L - 1]` is a hidden level-0 root. It runs the same
-prefix partition DP and is never emitted. Its emitted partition segments (and
-promoted descendants of non-emitting segments) become the level-1 roots in
-left-to-right order. Each emitted TAD records its parent, or has no parent when
-it is a root; `tad_level` is 1 for roots and increases by one for each nesting
-level.
+prefix partition DP and is never emitted. Its emitted partition segments and
+the promoted descendants of non-emitting segments become the level-1 roots in
+left-to-right order.
+
+Each emitted TAD records its parent, or has no parent when it is a root.
+`tad_level` is 1 for roots and increases by one for each nesting level.
 
 ## 5. Flat overlap mode
 
@@ -370,8 +374,7 @@ chrom	start	end	start_bin	end_bin	start_bin_local	end_bin_local	tad_id	parent_id
 - `tad_level`: 1 for roots; increases by one per nesting level.
 - `tad_mean`: exclusive mean damped frequency z-score over valid cells; full
   block mean over valid cells in overlap mode.
-- `tad_score`: own score from the threshold rule; independent interval score in
-  overlap mode, both in frequency z-score units.
+- `tad_score`: interval score in frequency z-score units.
 
 Using full bin boundaries would make adjacent domains that share a boundary
 bin appear to overlap; that is a coordinate artifact, not a biological overlap.
