@@ -13,8 +13,9 @@ import numpy as np
 import pytest
 
 from grasstad import __version__
-from grasstad.boundaries import merge_close_boundaries
+from grasstad.boundaries import compute_boundary_scores, merge_close_boundaries
 from grasstad.cli import LOG_DATE_FORMAT, LOG_FORMAT, build_parser, main
+from grasstad.matrix import BandedMatrix
 from grasstad.output import HEADER
 from tests.helpers import write_cooler
 
@@ -538,7 +539,9 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
     write_cooler(path, {"chr1": counts})
 
     informative_masks: list[np.ndarray | None] = []
+    boundary_masks: list[np.ndarray | None] = []
     original_merge = merge_close_boundaries
+    original_scores = compute_boundary_scores
 
     def capture_mask(
         scores: np.ndarray,
@@ -550,7 +553,16 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
         informative_masks.append(None if informative is None else informative.copy())
         return original_merge(scores, minima, lsize, radius, informative=informative)
 
+    def capture_boundary_mask(
+        frequency: BandedMatrix,
+        max_size: int,
+        informative: np.ndarray | None = None,
+    ) -> np.ndarray:
+        boundary_masks.append(None if informative is None else informative.copy())
+        return original_scores(frequency, max_size, informative=informative)
+
     monkeypatch.setattr("grasstad.cli.merge_close_boundaries", capture_mask)
+    monkeypatch.setattr("grasstad.cli.compute_boundary_scores", capture_boundary_mask)
 
     for mode in ("tree", "overlap"):
         output_path = tmp_path / f"{mode}.tsv"
@@ -584,7 +596,8 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
             assert int(row[4]) != 3
 
     assert len(informative_masks) == 2
-    for mask in informative_masks:
+    assert len(boundary_masks) == 2
+    for mask in informative_masks + boundary_masks:
         assert mask is not None
         assert mask.shape == (12,)
         assert not mask[3]

@@ -12,7 +12,7 @@ from grasstad.boundaries import (
     pairs_for_scale,
     scale_boundaries,
 )
-from grasstad.matrix import BandedMatrix, BandedPrefix
+from grasstad.matrix import BandedMatrix
 
 
 def band_from_dense(dense: np.ndarray, band_width: int) -> BandedMatrix:
@@ -36,8 +36,7 @@ def test_compute_boundary_scores_matches_dense_blocks() -> None:
             dense[col, row] = value
 
     band = band_from_dense(dense, band_width=2 * max_size)
-    prefix = BandedPrefix.from_banded(band)
-    scores = compute_boundary_scores(band, prefix, max_size=max_size)
+    scores = compute_boundary_scores(band, max_size=max_size)
 
     assert scores.shape == (n_bins, max_size)
     assert np.all(scores[0] == 0.0)
@@ -61,9 +60,8 @@ def test_compute_boundary_scores_skips_boundary_bin() -> None:
     dense[2, 3] = dense[3, 2] = 200.0
     dense[1, 3] = dense[3, 1] = 7.0
     band = band_from_dense(dense, band_width=2 * max_size)
-    prefix = BandedPrefix.from_banded(band)
 
-    scores = compute_boundary_scores(band, prefix, max_size=max_size)
+    scores = compute_boundary_scores(band, max_size=max_size)
 
     # Window 1 at boundary 2 uses (1, 3), not contacts involving bin 2.
     assert scores[2, 0] == pytest.approx(7.0)
@@ -73,9 +71,89 @@ def test_compute_boundary_scores_skips_boundary_bin() -> None:
 
 def test_compute_boundary_scores_short_chromosomes() -> None:
     band_two = band_from_dense(np.ones((2, 2)), band_width=2)
-    prefix_two = BandedPrefix.from_banded(band_two)
-    scores_two = compute_boundary_scores(band_two, prefix_two, max_size=2)
+    scores_two = compute_boundary_scores(band_two, max_size=2)
     assert np.all(scores_two == 0.0)
+
+
+def test_compute_boundary_scores_masks_uninformative_bins() -> None:
+    rng = np.random.default_rng(22)
+    n_bins = 7
+    max_size = 3
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    for row in range(n_bins):
+        for col in range(row, n_bins):
+            value = rng.normal()
+            dense[row, col] = value
+            dense[col, row] = value
+    informative = np.array([True, True, False, True, True, False, True], dtype=bool)
+    band = band_from_dense(dense, band_width=2 * max_size)
+
+    scores = compute_boundary_scores(band, max_size=max_size, informative=informative)
+
+    for window in range(1, max_size + 1):
+        for boundary in range(1, n_bins - 1):
+            left_width = min(boundary, window)
+            right_width = min(n_bins - boundary - 1, window)
+            rows = range(boundary - left_width, boundary)
+            cols = range(boundary + 1, boundary + 1 + right_width)
+            values = [
+                dense[row, col]
+                for row in rows
+                for col in cols
+                if informative[row] and informative[col]
+            ]
+            expected = float(np.mean(values)) if values else np.nan
+            actual = scores[boundary, window - 1]
+            if np.isnan(expected):
+                assert np.isnan(actual)
+            else:
+                assert actual == pytest.approx(expected)
+
+
+def test_compute_boundary_scores_no_valid_block_is_nan() -> None:
+    dense = np.ones((5, 5), dtype=np.float64)
+    informative = np.array([True, False, True, False, True], dtype=bool)
+    band = band_from_dense(dense, band_width=2)
+
+    scores = compute_boundary_scores(band, max_size=1, informative=informative)
+
+    assert np.isnan(scores[2, 0])
+    assert scores[1, 0] == pytest.approx(1.0)
+    assert scores[3, 0] == pytest.approx(1.0)
+
+
+def test_compute_boundary_scores_ignores_masked_cell_values() -> None:
+    dense = np.ones((7, 7), dtype=np.float64)
+    informative = np.ones(7, dtype=bool)
+    informative[2] = False
+    band = band_from_dense(dense, band_width=4)
+    modified_dense = dense.copy()
+    modified_dense[2, 4] = modified_dense[4, 2] = 1000.0
+    modified = band_from_dense(modified_dense, band_width=4)
+
+    scores = compute_boundary_scores(band, max_size=2, informative=informative)
+    modified_scores = compute_boundary_scores(
+        modified, max_size=2, informative=informative
+    )
+
+    assert np.array_equal(scores, modified_scores, equal_nan=True)
+
+
+def test_compute_boundary_scores_all_informative_matches_unmasked() -> None:
+    rng = np.random.default_rng(23)
+    dense = np.zeros((8, 8), dtype=np.float64)
+    for row in range(8):
+        for col in range(row, 8):
+            value = rng.normal()
+            dense[row, col] = value
+            dense[col, row] = value
+    band = band_from_dense(dense, band_width=6)
+    informative = np.ones(8, dtype=bool)
+
+    unmasked = compute_boundary_scores(band, max_size=3)
+    masked = compute_boundary_scores(band, max_size=3, informative=informative)
+
+    assert np.array_equal(unmasked, masked)
 
 
 def test_find_scale_minima_detects_depleted_boundary() -> None:
@@ -109,8 +187,7 @@ def test_find_scale_minima_on_block_matrix_with_boundary() -> None:
     dense[:4, 4:] = -1.0
     dense[3, 5] = dense[5, 3] = -2.0
     band = band_from_dense(dense, band_width=6)
-    prefix = BandedPrefix.from_banded(band)
-    scores = compute_boundary_scores(band, prefix, max_size=3)
+    scores = compute_boundary_scores(band, max_size=3)
 
     minima = find_scale_minima(scores, lsize=1, ldiff=1.0)
     assert minima[4, 0]
@@ -175,12 +252,14 @@ def reference_scale_minima(
     if n_bins < 3:
         return minima
     if informative is None:
-        positions = np.arange(1, n_bins - 1)
+        mask = np.ones(n_bins, dtype=bool)
     else:
-        positions = np.flatnonzero(np.asarray(informative, dtype=bool)[1 : n_bins - 1]) + 1
-    if positions.size < 2:
-        return minima
+        mask = np.asarray(informative, dtype=bool)
     for scale_index in range(n_scales):
+        eligible = mask[1 : n_bins - 1] & np.isfinite(scores[1 : n_bins - 1, scale_index])
+        positions = np.flatnonzero(eligible) + 1
+        if positions.size < 2:
+            continue
         values = scores[positions, scale_index]
         sigma = float(np.std(np.diff(values)))
         if sigma == 0.0:
@@ -214,6 +293,35 @@ def test_numba_scale_minima_matches_reference_with_informative_mask() -> None:
     minima = find_scale_minima(scores, lsize=3, ldiff=1.5, informative=informative)
     expected = reference_scale_minima(scores, lsize=3, ldiff=1.5, informative=informative)
     assert np.array_equal(minima, expected)
+
+
+def test_numba_scale_minima_matches_reference_with_non_finite_scores() -> None:
+    rng = np.random.default_rng(44)
+    scores = rng.normal(size=(30, 6))
+    informative = rng.random(30) > 0.25
+    scores[4, 0] = np.nan
+    scores[11, 2] = np.nan
+    scores[17, :] = np.inf
+
+    minima = find_scale_minima(scores, lsize=3, ldiff=1.5, informative=informative)
+    expected = reference_scale_minima(scores, lsize=3, ldiff=1.5, informative=informative)
+
+    assert np.array_equal(minima, expected)
+    assert not minima[4, 0]
+    assert not minima[11, 2]
+    assert not minima[17].any()
+
+
+def test_find_scale_minima_uses_eligibility_per_scale() -> None:
+    scores = np.full((11, 2), 10.0, dtype=np.float64)
+    scores[:, 0] = np.linspace(9.0, 11.0, 11)
+    scores[5, 0] = np.nan
+    scores[5, 1] = 0.0
+
+    minima = find_scale_minima(scores, lsize=2, ldiff=1.0)
+
+    assert not minima[5, 0]
+    assert minima[5, 1]
 
 
 def test_find_scale_minima_excludes_uninformative_bins_and_sigma() -> None:
@@ -336,6 +444,41 @@ def test_merge_close_boundaries_uses_filtered_prominence() -> None:
     assert not masked[7].any()
 
 
+def test_merge_close_boundaries_ignores_non_finite_neighborhood_scores() -> None:
+    scores = np.ones((13, 1), dtype=np.float64)
+    scores[4, 0] = 0.0
+    scores[7, 0] = np.nan
+    scores[8, 0] = 0.0
+    scores[9, 0] = 9.0
+    minima = np.zeros_like(scores, dtype=bool)
+    minima[4, 0] = True
+    minima[8, 0] = True
+
+    merged = merge_close_boundaries(scores, minima, lsize=2, radius=6)
+
+    assert merged[8, 0]
+    assert not merged[4].any()
+
+
+def test_merge_close_boundaries_does_not_transfer_to_ineligible_representative() -> None:
+    scores = np.ones((13, 3), dtype=np.float64)
+    scores[4, 0] = 0.0
+    scores[4, 1] = np.nan
+    scores[4, 2] = 0.0
+    scores[8, 1] = 0.0
+    minima = np.zeros_like(scores, dtype=bool)
+    minima[4, 0] = True
+    minima[4, 2] = True
+    minima[8, 1] = True
+
+    merged = merge_close_boundaries(scores, minima, lsize=2, radius=6)
+
+    assert merged[4, 0]
+    assert merged[4, 2]
+    assert not merged[8].any()
+    assert not merged[4, 1]
+
+
 def test_merge_close_boundaries_handles_small_and_empty_inputs() -> None:
     scores = np.zeros((2, 2), dtype=np.float64)
     minima = np.zeros((2, 2), dtype=bool)
@@ -369,8 +512,7 @@ def test_merge_close_boundaries_handles_small_and_empty_inputs() -> None:
 
 def test_small_chromosome_cases() -> None:
     band_one = band_from_dense(np.ones((1, 1)), band_width=2)
-    prefix_one = BandedPrefix.from_banded(band_one)
-    scores_one = compute_boundary_scores(band_one, prefix_one, max_size=2)
+    scores_one = compute_boundary_scores(band_one, max_size=2)
     assert scores_one.shape == (1, 2)
     assert scale_boundaries(np.zeros((1, 2), dtype=bool), 0, 1) == [0]
     assert pairs_for_scale([0], n_bins=1, min_size=1, max_size=2) == set()

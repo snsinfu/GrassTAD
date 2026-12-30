@@ -13,7 +13,7 @@ from logging import getLogger
 import numpy as np
 from numba import njit
 
-from grasstad.matrix import BandedMatrix, BandedPrefix
+from grasstad.matrix import BandedMatrix, masked_prefixes
 
 LOG = getLogger(__name__)
 
@@ -62,7 +62,8 @@ def _upper_rectangle_sum(
 
 @njit(cache=True)
 def _boundary_scores_kernel(
-    prefix: np.ndarray,
+    value_prefix: np.ndarray,
+    weight_prefix: np.ndarray,
     n_bins: int,
     band_width: int,
     max_size: int,
@@ -74,56 +75,92 @@ def _boundary_scores_kernel(
         for boundary in range(1, n_bins - 1):
             left_width = min(boundary, window)
             right_width = min(n_bins - boundary - 1, window)
+            row0 = boundary - left_width
+            row1 = boundary - 1
+            col0 = boundary + 1
+            col1 = boundary + right_width
             total = _upper_rectangle_sum(
-                prefix,
+                value_prefix,
                 n_bins,
                 band_width,
-                boundary - left_width,
-                boundary - 1,
-                boundary + 1,
-                boundary + right_width,
+                row0,
+                row1,
+                col0,
+                col1,
             )
-            scores[boundary, window - 1] = total / (left_width * right_width)
+            count = _upper_rectangle_sum(
+                weight_prefix,
+                n_bins,
+                band_width,
+                row0,
+                row1,
+                col0,
+                col1,
+            )
+            if count > 0.0:
+                scores[boundary, window - 1] = total / count
+            else:
+                scores[boundary, window - 1] = np.nan
     return scores
 
 
-def _eligible_positions(
+def _validate_informative(
     n_bins: int,
     informative: np.ndarray | None,
 ) -> np.ndarray:
     if informative is None:
-        if n_bins <= 2:
-            return np.empty(0, dtype=np.int64)
-        return np.arange(1, n_bins - 1, dtype=np.int64)
+        return np.ones(n_bins, dtype=np.bool_)
 
     mask = np.asarray(informative)
     if mask.ndim != 1 or mask.shape[0] != n_bins:
         raise ValueError("informative must be a 1D array with length n_bins")
     if mask.dtype != np.bool_:
         raise ValueError("informative must be a boolean array")
+    return mask
+
+
+def _scale_positions(
+    scores: np.ndarray,
+    informative: np.ndarray,
+) -> list[np.ndarray]:
+    n_bins, n_scales = scores.shape
     if n_bins <= 2:
-        return np.empty(0, dtype=np.int64)
-    return (np.flatnonzero(mask[1 : n_bins - 1]) + 1).astype(np.int64)
+        return [np.empty(0, dtype=np.int64) for _ in range(n_scales)]
+
+    eligible = informative[1 : n_bins - 1, None] & np.isfinite(scores[1 : n_bins - 1, :])
+    return [
+        (np.flatnonzero(eligible[:, scale_index]) + 1).astype(np.int64)
+        for scale_index in range(n_scales)
+    ]
 
 
 @njit(cache=True)
-def _scale_sigmas_kernel(scores: np.ndarray, positions: np.ndarray) -> np.ndarray:
-    _, n_scales = scores.shape
+def _scale_sigmas_kernel(
+    scores: np.ndarray,
+    informative: np.ndarray,
+) -> np.ndarray:
+    n_bins, n_scales = scores.shape
     sigmas = np.zeros(n_scales, dtype=np.float64)
-    difference_count = positions.size - 1
-    if difference_count < 1:
-        return sigmas
 
     for scale_index in range(n_scales):
+        difference_count = 0
         total = 0.0
         total_sq = 0.0
-        for index in range(difference_count):
-            difference = (
-                scores[positions[index + 1], scale_index]
-                - scores[positions[index], scale_index]
-            )
-            total += difference
-            total_sq += difference * difference
+        previous = 0.0
+        has_previous = False
+        for boundary in range(1, n_bins - 1):
+            if not informative[boundary] or not np.isfinite(scores[boundary, scale_index]):
+                continue
+            value = scores[boundary, scale_index]
+            if has_previous:
+                difference = value - previous
+                total += difference
+                total_sq += difference * difference
+                difference_count += 1
+            previous = value
+            has_previous = True
+        if difference_count < 1:
+            continue
         mean = total / difference_count
         variance = total_sq / difference_count - mean * mean
         if variance < 0.0:
@@ -137,21 +174,28 @@ def _scale_minima_kernel(
     scores: np.ndarray,
     lsize: int,
     ldiff: float,
-    positions: np.ndarray,
+    informative: np.ndarray,
 ) -> np.ndarray:
     n_bins, n_scales = scores.shape
     minima = np.zeros((n_bins, n_scales), dtype=np.bool_)
-    n_positions = positions.size
-    if n_positions < 2:
+    if n_bins < 3:
         return minima
 
-    sigmas = _scale_sigmas_kernel(scores, positions)
+    sigmas = _scale_sigmas_kernel(scores, informative)
+    positions = np.empty(n_bins, dtype=np.int64)
     for scale_index in range(n_scales):
         sigma = sigmas[scale_index]
         if sigma == 0.0:
             continue
-        threshold = ldiff * sigma
+        n_positions = 0
+        for boundary in range(1, n_bins - 1):
+            if informative[boundary] and np.isfinite(scores[boundary, scale_index]):
+                positions[n_positions] = boundary
+                n_positions += 1
+        if n_positions < 2:
+            continue
 
+        threshold = ldiff * sigma
         for rank in range(n_positions):
             boundary = positions[rank]
             low = max(0, rank - lsize)
@@ -176,27 +220,33 @@ def _scale_minima_kernel(
 
 def compute_boundary_scores(
     frequency: BandedMatrix,
-    prefix: BandedPrefix,
     max_size: int,
+    informative: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Compute average contact-frequency flanking scores for all bins and windows.
+    """Compute valid-cell average contact-frequency flanking scores.
 
-    The boundary bin itself is excluded from both flanks. Rows `0` and
-    `n_bins - 1` are chromosome endpoints and have zero scores.
+    A block cell is valid only when both of its endpoint bins are informative.
+    The score is the mean of valid cells in the center-skipped block. A block
+    with no valid cells has an undefined (`NaN`) score. The boundary bin itself
+    is excluded from both flanks. Rows `0` and `n_bins - 1` are chromosome
+    endpoints and have zero scores.
 
     Args:
         frequency: Observed contact-frequency band for one chromosome.
-        prefix: Banded prefix sums for `frequency`.
         max_size: Maximum window half-width in bins.
+        informative: Optional boolean mask of length `n_bins`; `False` masks
+            cells with that endpoint bin from both sums and counts. If omitted,
+            all band cells are valid.
 
     Returns:
         2D array with shape `(n_bins, max_size)`; column `window - 1` holds
         boundary scores for window half-width `window`.
     """
-    if frequency.n_bins != prefix.n_bins or frequency.band_width != prefix.band_width:
-        raise ValueError("frequency and prefix dimensions do not match")
+    mask = _validate_informative(frequency.n_bins, informative)
+    value_prefix, weight_prefix = masked_prefixes(frequency, mask)
     return _boundary_scores_kernel(
-        prefix.prefix,
+        value_prefix.prefix,
+        weight_prefix.prefix,
         frequency.n_bins,
         frequency.band_width,
         int(max_size),
@@ -211,9 +261,10 @@ def find_scale_minima(
 ) -> np.ndarray:
     """Find significant local minima for every window-scale column.
 
-    The standard deviation and local neighborhoods are computed over the
-    ordered list of eligible internal boundary bins. Endpoint bins are never
-    local minima here; they are added separately when building pairs.
+    The standard deviation and local neighborhoods are computed over eligible
+    internal bins with finite scores in each scale. An undefined score is never
+    a minimum and does not enter sigma. Endpoint bins are never local minima
+    here; they are added separately when building pairs.
 
     Args:
         scores: 2D array with shape `(n_bins, max_size)`, where column
@@ -222,19 +273,19 @@ def find_scale_minima(
         ldiff: Minimum prominence in standard deviations.
         informative: Optional boolean mask of length `n_bins`; `False` excludes
             a bin from sigma estimation and local-minimum detection. If omitted,
-            all internal bins are eligible.
+            all internal bins with finite scores are eligible.
 
     Returns:
         Boolean array with shape `(n_bins, max_size)` marking internal local minima.
     """
     if scores.ndim != 2:
         raise ValueError("scores must be a 2D array")
-    positions = _eligible_positions(scores.shape[0], informative)
+    mask = _validate_informative(scores.shape[0], informative)
     return _scale_minima_kernel(
         np.ascontiguousarray(scores, dtype=np.float64),
         int(lsize),
         float(ldiff),
-        positions,
+        mask,
     )
 
 
@@ -250,9 +301,9 @@ def merge_close_boundaries(
     Candidates are prioritized by the number of scales where the bin is a
     minimum, then by maximum normalized prominence. A candidate within
     `radius` bins of an already selected representative is suppressed and its
-    minimum flags are transferred to the nearest representative. Prominence
-    uses the same eligible boundary positions and sigma as local-minimum
-    detection.
+    minimum flags are transferred to a representative eligible at that scale.
+    Prominence uses the same per-scale finite eligible positions and sigma as
+    local-minimum detection.
 
     Args:
         scores: 2D array with shape `(n_bins, max_size)`.
@@ -272,35 +323,43 @@ def merge_close_boundaries(
 
     merged = np.array(minima, dtype=np.bool_, copy=True)
     n_bins = scores.shape[0]
-    positions = _eligible_positions(n_bins, informative)
+    mask = _validate_informative(n_bins, informative)
     if radius <= 0 or not np.any(merged) or n_bins < 3:
         return merged
 
     scores_array = np.ascontiguousarray(scores, dtype=np.float64)
-    sigmas = _scale_sigmas_kernel(scores_array, positions)
-    rank_of = np.full(n_bins, -1, dtype=np.int64)
-    rank_of[positions] = np.arange(positions.size, dtype=np.int64)
+    sigmas = _scale_sigmas_kernel(scores_array, mask)
+    positions_by_scale = _scale_positions(scores_array, mask)
 
     candidates: list[tuple[int, float, int]] = []
-    for boundary in positions:
+    for boundary in np.flatnonzero(np.any(merged, axis=1)):
         boundary_int = int(boundary)
-        if not np.any(merged[boundary_int]):
+        if boundary_int <= 0 or boundary_int >= n_bins - 1:
             continue
-        rank = int(rank_of[boundary_int])
-        support = int(np.count_nonzero(merged[boundary_int]))
-        low = max(0, rank - lsize)
-        high = min(positions.size - 1, rank + lsize)
-        neighborhood_positions = positions[low : high + 1]
+        eligible_scales: list[tuple[int, np.ndarray, int]] = []
+        for scale_value in np.flatnonzero(merged[boundary_int]):
+            scale_index = int(scale_value)
+            positions = positions_by_scale[scale_index]
+            rank = int(np.searchsorted(positions, boundary_int))
+            if rank < positions.size and positions[rank] == boundary_int:
+                eligible_scales.append((scale_index, positions, rank))
+        if not eligible_scales:
+            continue
+
+        support = len(eligible_scales)
         max_prominence = 0.0
-        for scale_index in np.flatnonzero(merged[boundary_int]):
-            sigma = float(sigmas[int(scale_index)])
+        for scale_index, positions, rank in eligible_scales:
+            sigma = float(sigmas[scale_index])
             if sigma <= 0.0:
                 continue
+            low = max(0, rank - lsize)
+            high = min(positions.size - 1, rank + lsize)
+            neighborhood_positions = positions[low : high + 1]
             neighborhood_max = float(
-                np.max(scores_array[neighborhood_positions, int(scale_index)])
+                np.max(scores_array[neighborhood_positions, scale_index])
             )
             prominence = (
-                neighborhood_max - float(scores_array[boundary_int, int(scale_index)])
+                neighborhood_max - float(scores_array[boundary_int, scale_index])
             ) / sigma
             if prominence > max_prominence:
                 max_prominence = prominence
@@ -316,12 +375,17 @@ def merge_close_boundaries(
             selected.append((boundary, len(selected)))
 
     for boundary in suppressed:
-        representative, _ = min(
-            selected,
-            key=lambda item: (abs(boundary - item[0]), item[1]),
-        )
-        for scale_index in np.flatnonzero(minima[boundary]):
-            merged[representative, int(scale_index)] = True
+        for scale_value in np.flatnonzero(minima[boundary]):
+            scale_index = int(scale_value)
+            eligible_representatives = [
+                (abs(boundary - representative), priority, representative)
+                for representative, priority in selected
+                if abs(boundary - representative) <= radius
+                and np.isfinite(scores_array[representative, scale_index])
+            ]
+            if eligible_representatives:
+                _, _, representative = min(eligible_representatives)
+                merged[representative, scale_index] = True
         merged[boundary, :] = False
 
     return merged

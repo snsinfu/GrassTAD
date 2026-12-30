@@ -30,7 +30,7 @@ from grasstad.frequency import (
     frequency_zscore,
 )
 from grasstad.inputs import load_cooler
-from grasstad.matrix import BandedPrefix, MaskedBandedScore
+from grasstad.matrix import MaskedBandedScore
 from grasstad.metadata import (
     CommandInfo,
     RunParameters,
@@ -231,8 +231,11 @@ def _prepare_chromosome(
     name = chromosome.info.name
     informative = find_informative_bins(chromosome.counts)
     frequency = fill_missing_diagonal_mean(chromosome.counts)
-    frequency_prefix = BandedPrefix.from_banded(frequency)
-    scores = compute_boundary_scores(frequency, frequency_prefix, arguments.max_size)
+    scores = compute_boundary_scores(
+        frequency,
+        arguments.max_size,
+        informative=informative,
+    )
     minima = find_scale_minima(
         scores,
         arguments.lsize,
