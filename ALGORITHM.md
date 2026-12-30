@@ -117,8 +117,12 @@ minima are found for that window. Otherwise:
 ```text
 D_w(j) = S_w(B_w[j]) - S_w(B_w[j - 1])   for j = 1, ..., |B_w| - 1
 sigma_w = sqrt(mean((D_w - mean(D_w))^2))
-N_w(j) = {k : max(0, j - lsize) <= k <= min(|B_w| - 1, j + lsize)}
+N_w(j) = {k : max(0, j - m) <= k <= min(|B_w| - 1, j + m)}
 ```
+
+Here `m` is `--minima-rank-radius` (default `5`), the neighborhood half-width
+in ranked eligible boundary positions, and `p` is `--minima-prominence`
+(default `1.96`), the prominence threshold in standard deviations.
 
 If `sigma_w == 0`, no internal minima are found for that window. Otherwise
 `B_w[j]` is a local minimum when it is a strict, prominent minimum in
@@ -126,7 +130,7 @@ If `sigma_w == 0`, no internal minima are found for that window. Otherwise
 
 ```text
 1. S_w(B_w[j]) < S_w(B_w[k])   for all k in N_w(j), k != j
-2. max_{k in N_w(j)} S_w(B_w[k]) - S_w(B_w[j]) >= ldiff * sigma_w
+2. max_{k in N_w(j)} S_w(B_w[k]) - S_w(B_w[j]) >= p * sigma_w
 ```
 
 An undefined score is not included in sigma or neighborhoods and cannot be a
@@ -162,7 +166,7 @@ scale, the flag is dropped. The suppressed bin's own flags are cleared. The
 default radius is `R = 5`; `R = 0` disables merging.
 
 Merging is cross-scale, so a boundary supported by several scales can replace
-nearby one-scale minima. With `lsize = 5` and `R = 5`, selected representative
+nearby one-scale minima. With `minima_rank_radius = 5` and `R = 5`, selected representative
 bins are at least 6 bins apart, matching OnTAD's within-scale minimum spacing.
 
 ### 2.5 Candidate boundary pairs

@@ -110,16 +110,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum TAD size in bins. Default: 200.",
     )
     parser.add_argument(
-        "--lsize",
+        "--minima-rank-radius",
         type=int,
         default=5,
-        help="Local-minimum neighborhood radius in bins. Default: 5.",
+        help=(
+            "Local-minimum neighborhood half-width in ranked eligible boundary positions. "
+            "Default: 5."
+        ),
     )
     parser.add_argument(
-        "--ldiff",
+        "--minima-prominence",
         type=float,
         default=1.96,
-        help="Local-minimum significance threshold in standard deviations. Default: 1.96.",
+        help="Local-minimum prominence threshold in standard deviations. Default: 1.96.",
     )
     parser.add_argument(
         "--merge-radius",
@@ -171,10 +174,10 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
         parser.error("--min-size must be at least 1")
     if arguments.max_size < arguments.min_size:
         parser.error("--max-size must be greater than or equal to --min-size")
-    if arguments.lsize < 1:
-        parser.error("--lsize must be at least 1")
-    if not math.isfinite(arguments.ldiff) or arguments.ldiff < 0:
-        parser.error("--ldiff must be a nonnegative finite number")
+    if arguments.minima_rank_radius < 1:
+        parser.error("--minima-rank-radius must be at least 1")
+    if not math.isfinite(arguments.minima_prominence) or arguments.minima_prominence < 0:
+        parser.error("--minima-prominence must be a nonnegative finite number")
     if arguments.merge_radius < 0:
         parser.error("--merge-radius must be nonnegative")
     if not math.isfinite(arguments.penalty) or arguments.penalty < 0:
@@ -238,14 +241,14 @@ def _prepare_chromosome(
     )
     minima = find_scale_minima(
         scores,
-        arguments.lsize,
-        arguments.ldiff,
+        arguments.minima_rank_radius,
+        arguments.minima_prominence,
         informative=informative,
     )
     minima = merge_close_boundaries(
         scores,
         minima,
-        arguments.lsize,
+        arguments.minima_rank_radius,
         arguments.merge_radius,
         informative=informative,
     )
@@ -372,9 +375,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     band_width_bins=2 * arguments.max_size,
                     min_size_bins=arguments.min_size,
                     max_size_bins=arguments.max_size,
-                    lsize_bins=arguments.lsize,
+                    minima_rank_radius=arguments.minima_rank_radius,
                     merge_radius_bins=arguments.merge_radius,
-                    ldiff_sd=arguments.ldiff,
+                    minima_prominence_sd=arguments.minima_prominence,
                     penalty_zscore=arguments.penalty,
                     noise_scale=arguments.noise_scale,
                 ),

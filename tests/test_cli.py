@@ -55,6 +55,8 @@ def test_parser_defaults() -> None:
     assert arguments.mode == "tree"
     assert arguments.min_size == 3
     assert arguments.max_size == 200
+    assert arguments.minima_rank_radius == 5
+    assert arguments.minima_prominence == pytest.approx(1.96)
     assert arguments.penalty == pytest.approx(0.1)
     assert arguments.noise_scale == pytest.approx(0.01)
     assert arguments.merge_radius == 5
@@ -77,9 +79,28 @@ def test_invalid_noise_scale_is_an_argument_error(
         assert "--noise-scale must be a nonnegative finite number" in capsys.readouterr().err
 
 
+def test_invalid_minima_options_are_argument_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["matrix.mcool", "--minima-rank-radius", "0"])
+    assert "--minima-rank-radius must be at least 1" in capsys.readouterr().err
+
+    for value in ("-0.1", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            main(["matrix.mcool", "--minima-prominence", value])
+        assert "--minima-prominence must be a nonnegative finite number" in capsys.readouterr().err
+
+
 def test_pseudocount_option_is_no_longer_accepted() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(["matrix.mcool", "--pseudocount", "1e-4"])
+
+
+def test_legacy_lsize_and_ldiff_options_are_no_longer_accepted() -> None:
+    for option, value in (("--lsize", "2"), ("--ldiff", "1.0")):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["matrix.mcool", option, value])
 
 
 def test_tree_mode_end_to_end(tmp_path: Path) -> None:
@@ -96,9 +117,9 @@ def test_tree_mode_end_to_end(tmp_path: Path) -> None:
             "3",
             "--max-size",
             "8",
-            "--lsize",
+            "--minima-rank-radius",
             "2",
-            "--ldiff",
+            "--minima-prominence",
             "1.0",
             "--penalty",
             "0.1",
@@ -135,9 +156,9 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "3",
         "--max-size",
         "8",
-        "--lsize",
+        "--minima-rank-radius",
         "2",
-        "--ldiff",
+        "--minima-prominence",
         "1.0",
         "-o",
         str(output_path),
@@ -162,9 +183,9 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "band_width_bins": 16,
         "min_size_bins": 3,
         "max_size_bins": 8,
-        "lsize_bins": 2,
+        "minima_rank_radius": 2,
         "merge_radius_bins": 5,
-        "ldiff_sd": 1.0,
+        "minima_prominence_sd": 1.0,
         "penalty_zscore": 0.1,
         "noise_scale": 0.01,
     }
@@ -386,9 +407,9 @@ def test_tree_mode_multiple_chromosomes_and_filter(tmp_path: Path) -> None:
                 "3",
                 "--max-size",
                 "8",
-                "--lsize",
+                "--minima-rank-radius",
                 "2",
-                "--ldiff",
+                "--minima-prominence",
                 "1.0",
                 "-o",
                 str(all_output),
@@ -414,9 +435,9 @@ def test_tree_mode_multiple_chromosomes_and_filter(tmp_path: Path) -> None:
                 "3",
                 "--max-size",
                 "8",
-                "--lsize",
+                "--minima-rank-radius",
                 "2",
-                "--ldiff",
+                "--minima-prominence",
                 "1.0",
                 "-o",
                 str(filtered_output),
@@ -445,9 +466,9 @@ def test_overlap_mode_end_to_end(tmp_path: Path) -> None:
             "3",
             "--max-size",
             "10",
-            "--lsize",
+            "--minima-rank-radius",
             "2",
-            "--ldiff",
+            "--minima-prominence",
             "1.0",
             "--penalty",
             "0.1",
@@ -477,11 +498,11 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
     def suppress_all_boundaries(
         scores: np.ndarray,
         minima: np.ndarray,
-        lsize: int,
+        minima_rank_radius: int,
         radius: int,
         informative: np.ndarray | None = None,
     ) -> np.ndarray:
-        calls.append((lsize, radius, informative))
+        calls.append((minima_rank_radius, radius, informative))
         return np.zeros_like(minima)
 
     monkeypatch.setattr(
@@ -502,9 +523,9 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
                     "3",
                     "--max-size",
                     "8",
-                    "--lsize",
+                    "--minima-rank-radius",
                     "2",
-                    "--ldiff",
+                    "--minima-prominence",
                     "1.0",
                     "--merge-radius",
                     "4",
@@ -520,8 +541,8 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
         assert lines == ["\t".join(HEADER)]
 
     assert len(calls) == 2
-    for lsize, radius, informative in calls:
-        assert (lsize, radius) == (2, 4)
+    for minima_rank_radius, radius, informative in calls:
+        assert (minima_rank_radius, radius) == (2, 4)
         assert informative is not None
         assert informative.dtype == np.bool_
         assert informative.shape == (12,)
@@ -546,12 +567,18 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
     def capture_mask(
         scores: np.ndarray,
         minima: np.ndarray,
-        lsize: int,
+        minima_rank_radius: int,
         radius: int,
         informative: np.ndarray | None = None,
     ) -> np.ndarray:
         informative_masks.append(None if informative is None else informative.copy())
-        return original_merge(scores, minima, lsize, radius, informative=informative)
+        return original_merge(
+            scores,
+            minima,
+            minima_rank_radius,
+            radius,
+            informative=informative,
+        )
 
     def capture_boundary_mask(
         frequency: BandedMatrix,
@@ -577,9 +604,9 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
                     "3",
                     "--max-size",
                     "8",
-                    "--lsize",
+                    "--minima-rank-radius",
                     "2",
-                    "--ldiff",
+                    "--minima-prominence",
                     "1.0",
                     "--penalty",
                     "0.1",
@@ -714,9 +741,9 @@ def test_cli_logs_stages_and_emitted_tad_count(
                 "3",
                 "--max-size",
                 "8",
-                "--lsize",
+                "--minima-rank-radius",
                 "2",
-                "--ldiff",
+                "--minima-prominence",
                 "1.0",
                 "-o",
                 str(output_path),

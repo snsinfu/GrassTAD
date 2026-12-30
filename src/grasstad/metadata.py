@@ -33,9 +33,9 @@ class RunParameters:
     band_width_bins: int
     min_size_bins: int
     max_size_bins: int
-    lsize_bins: int
+    minima_rank_radius: int
     merge_radius_bins: int
-    ldiff_sd: float
+    minima_prominence_sd: float
     penalty_zscore: float
     noise_scale: float
 
@@ -106,9 +106,9 @@ def build_document(
             "band_width_bins": parameters.band_width_bins,
             "min_size_bins": parameters.min_size_bins,
             "max_size_bins": parameters.max_size_bins,
-            "lsize_bins": parameters.lsize_bins,
+            "minima_rank_radius": parameters.minima_rank_radius,
             "merge_radius_bins": parameters.merge_radius_bins,
-            "ldiff_sd": parameters.ldiff_sd,
+            "minima_prominence_sd": parameters.minima_prominence_sd,
             "penalty_zscore": parameters.penalty_zscore,
             "noise_scale": parameters.noise_scale,
         },

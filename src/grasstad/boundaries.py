@@ -172,8 +172,8 @@ def _scale_sigmas_kernel(
 @njit(cache=True)
 def _scale_minima_kernel(
     scores: np.ndarray,
-    lsize: int,
-    ldiff: float,
+    minima_rank_radius: int,
+    minima_prominence: float,
     informative: np.ndarray,
 ) -> np.ndarray:
     n_bins, n_scales = scores.shape
@@ -195,11 +195,11 @@ def _scale_minima_kernel(
         if n_positions < 2:
             continue
 
-        threshold = ldiff * sigma
+        threshold = minima_prominence * sigma
         for rank in range(n_positions):
             boundary = positions[rank]
-            low = max(0, rank - lsize)
-            high = min(n_positions - 1, rank + lsize)
+            low = max(0, rank - minima_rank_radius)
+            high = min(n_positions - 1, rank + minima_rank_radius)
             value = scores[boundary, scale_index]
             strict = True
             for other_rank in range(low, high + 1):
@@ -255,8 +255,8 @@ def compute_boundary_scores(
 
 def find_scale_minima(
     scores: np.ndarray,
-    lsize: int,
-    ldiff: float,
+    minima_rank_radius: int,
+    minima_prominence: float,
     informative: np.ndarray | None = None,
 ) -> np.ndarray:
     """Find significant local minima for every window-scale column.
@@ -269,8 +269,8 @@ def find_scale_minima(
     Args:
         scores: 2D array with shape `(n_bins, max_size)`, where column
             `window - 1` holds scores for window half-width `window`.
-        lsize: Neighborhood half-width in eligible boundary ranks.
-        ldiff: Minimum prominence in standard deviations.
+        minima_rank_radius: Neighborhood half-width in eligible boundary ranks.
+        minima_prominence: Minimum prominence in standard deviations.
         informative: Optional boolean mask of length `n_bins`; `False` excludes
             a bin from sigma estimation and local-minimum detection. If omitted,
             all internal bins with finite scores are eligible.
@@ -283,8 +283,8 @@ def find_scale_minima(
     mask = _validate_informative(scores.shape[0], informative)
     return _scale_minima_kernel(
         np.ascontiguousarray(scores, dtype=np.float64),
-        int(lsize),
-        float(ldiff),
+        int(minima_rank_radius),
+        float(minima_prominence),
         mask,
     )
 
@@ -292,7 +292,7 @@ def find_scale_minima(
 def merge_close_boundaries(
     scores: np.ndarray,
     minima: np.ndarray,
-    lsize: int,
+    minima_rank_radius: int,
     radius: int,
     informative: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -308,7 +308,7 @@ def merge_close_boundaries(
     Args:
         scores: 2D array with shape `(n_bins, max_size)`.
         minima: Boolean local-minima array with the same shape as `scores`.
-        lsize: Neighborhood half-width in eligible boundary ranks.
+        minima_rank_radius: Neighborhood half-width in eligible boundary ranks.
         radius: Maximum bin distance at which two boundaries are merged.
         informative: Optional boolean mask of length `n_bins`; `False` excludes
             a bin from the eligible positions used for prominence and sigma.
@@ -352,15 +352,11 @@ def merge_close_boundaries(
             sigma = float(sigmas[scale_index])
             if sigma <= 0.0:
                 continue
-            low = max(0, rank - lsize)
-            high = min(positions.size - 1, rank + lsize)
+            low = max(0, rank - minima_rank_radius)
+            high = min(positions.size - 1, rank + minima_rank_radius)
             neighborhood_positions = positions[low : high + 1]
-            neighborhood_max = float(
-                np.max(scores_array[neighborhood_positions, scale_index])
-            )
-            prominence = (
-                neighborhood_max - float(scores_array[boundary_int, scale_index])
-            ) / sigma
+            neighborhood_max = float(np.max(scores_array[neighborhood_positions, scale_index]))
+            prominence = (neighborhood_max - float(scores_array[boundary_int, scale_index])) / sigma
             if prominence > max_prominence:
                 max_prominence = prominence
         candidates.append((-support, -max_prominence, boundary_int))
