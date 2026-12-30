@@ -72,6 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to a .cool or .mcool contact matrix.",
     )
     parser.add_argument(
+        "-o",
+        "--output",
+        default="-",
+        metavar="PATH",
+        help="Output TSV path. Default: write to stdout.",
+    )
+    parser.add_argument(
         "--resolution",
         type=int,
         default=None,
@@ -92,6 +99,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use raw counts instead of cooler balancing weights when available.",
     )
     parser.add_argument(
+        "--metadata",
+        default="none",
+        metavar="TARGET",
+        help=(
+            "Provenance output: none, header for a comment line before the TSV, "
+            "or a .json filename. Default: none."
+        ),
+    )
+    parser.add_argument(
         "--mode",
         choices=("tree", "overlap"),
         default="tree",
@@ -108,6 +124,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=200,
         help="Maximum TAD size in bins. Default: 200.",
+    )
+    parser.add_argument(
+        "--penalty",
+        type=float,
+        default=0.1,
+        help="TAD penalty in frequency z-score units. Default: 0.1.",
+    )
+    parser.add_argument(
+        "--noise-scale",
+        type=float,
+        default=DEFAULT_NOISE_SCALE,
+        help=(
+            "Additive noise scale relative to the distance-1 diagonal standard deviation: "
+            "tau = noise_scale * sigma_1. Default: 0.01; 0 disables the additive noise term."
+        ),
     )
     parser.add_argument(
         "--minima-rank-radius",
@@ -140,37 +171,6 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Maximum boundary-rank difference for pairing local minima at one scale. Default: 5."
         ),
-    )
-    parser.add_argument(
-        "--penalty",
-        type=float,
-        default=0.1,
-        help="TAD penalty in frequency z-score units. Default: 0.1.",
-    )
-    parser.add_argument(
-        "--noise-scale",
-        type=float,
-        default=DEFAULT_NOISE_SCALE,
-        help=(
-            "Additive noise scale relative to the distance-1 diagonal standard deviation: "
-            "tau = noise_scale * sigma_1. Default: 0.01; 0 disables the additive noise term."
-        ),
-    )
-    parser.add_argument(
-        "--metadata",
-        default="none",
-        metavar="TARGET",
-        help=(
-            "Provenance output: none, header for a comment line before the TSV, "
-            "or a .json filename. Default: none."
-        ),
-    )
-    parser.add_argument(
-        "-o",
-        "--output",
-        default="-",
-        metavar="PATH",
-        help="Output TSV path. Default: write to stdout.",
     )
     return parser
 
