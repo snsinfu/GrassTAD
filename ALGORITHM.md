@@ -172,17 +172,23 @@ bins are at least 6 bins apart, matching OnTAD's within-scale minimum spacing.
 ### 2.5 Candidate boundary pairs
 
 The union of merged local minima over all windows gives the candidate boundary
-set. Endpoint bins `0` and `L - 1` are added to every scale. For each window
-`w` separately:
+set. Endpoint bins `0` and `L - 1` are added to every scale. Let `Q` be
+`--max-neighbor-rank` (default `5`). This greedy pre-pairing rule bounds
+candidate pairs per scale and prevents intervals from jumping over many
+same-scale boundary minima. The rank is the position among that scale's local
+minima, not a bin distance.
+
+For each window `w` separately:
 
 1. Sort its local minima.
-2. Mark pairs of local minima whose rank difference is at most 5, following
+2. Mark pairs of local minima whose rank difference is at most `Q`, following
    OnTAD.
 3. Mark pairs from chromosome endpoint `0` to each local minimum.
 4. Mark pairs from each local minimum to chromosome endpoint `L - 1`.
 
-Union the marked pairs across all windows. A pair `(a, b)` is an allowed TAD
-interval when:
+Endpoint pairs in steps 3 and 4 are marked independently of `Q`. Union the
+marked pairs across all windows. A pair `(a, b)` is an allowed TAD interval
+when:
 
 ```text
 min_size <= b - a + 1 <= max_size
@@ -383,6 +389,9 @@ true overlaps in flat overlap mode still overlap as intended.
 
 The banded matrix, masked value and validity prefixes for boundary detection
 and DP, and their partial-sum bands require `O(L * max_size)` memory per
-chromosome. Boundary statistics require `O(L * max_size)` block queries. The
-dynamic programming is restricted to allowed candidate pairs and maximum
-interval length, avoiding dense `L x L` scoring tables.
+chromosome. Boundary statistics require `O(L * max_size)` block queries.
+Candidate-pair construction marks at most `O(Q * sum_w |B_w|)` pairs per
+chromosome, plus endpoint pairs, where `B_w` is the scale-`w` boundary list and
+`Q` is the maximum neighbor rank. The dynamic programming is restricted to
+allowed candidate pairs and maximum interval length, avoiding dense `L x L`
+scoring tables.

@@ -13,7 +13,12 @@ import numpy as np
 import pytest
 
 from grasstad import __version__
-from grasstad.boundaries import compute_boundary_scores, merge_close_boundaries
+from grasstad.boundaries import (
+    build_candidate_pairs,
+    build_pairs_by_scale,
+    compute_boundary_scores,
+    merge_close_boundaries,
+)
 from grasstad.cli import LOG_DATE_FORMAT, LOG_FORMAT, build_parser, main
 from grasstad.matrix import BandedMatrix
 from grasstad.output import HEADER
@@ -60,6 +65,7 @@ def test_parser_defaults() -> None:
     assert arguments.penalty == pytest.approx(0.1)
     assert arguments.noise_scale == pytest.approx(0.01)
     assert arguments.merge_radius == 5
+    assert arguments.max_neighbor_rank == 5
     assert arguments.output == "-"
     assert arguments.metadata == "none"
 
@@ -68,6 +74,12 @@ def test_parser_accepts_custom_noise_scale() -> None:
     arguments = build_parser().parse_args(["matrix.mcool", "--noise-scale", "0.0"])
 
     assert arguments.noise_scale == 0.0
+
+
+def test_parser_accepts_custom_max_neighbor_rank() -> None:
+    arguments = build_parser().parse_args(["matrix.mcool", "--max-neighbor-rank", "9"])
+
+    assert arguments.max_neighbor_rank == 9
 
 
 def test_invalid_noise_scale_is_an_argument_error(
@@ -90,6 +102,15 @@ def test_invalid_minima_options_are_argument_errors(
         with pytest.raises(SystemExit):
             main(["matrix.mcool", "--minima-prominence", value])
         assert "--minima-prominence must be a nonnegative finite number" in capsys.readouterr().err
+
+
+def test_invalid_max_neighbor_rank_is_argument_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for value in ("0", "-1"):
+        with pytest.raises(SystemExit):
+            main(["matrix.mcool", "--max-neighbor-rank", value])
+        assert "--max-neighbor-rank must be at least 1" in capsys.readouterr().err
 
 
 def test_pseudocount_option_is_no_longer_accepted() -> None:
@@ -160,6 +181,8 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "2",
         "--minima-prominence",
         "1.0",
+        "--max-neighbor-rank",
+        "3",
         "-o",
         str(output_path),
     ]
@@ -184,8 +207,9 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "min_size_bins": 3,
         "max_size_bins": 8,
         "minima_rank_radius": 2,
-        "merge_radius_bins": 5,
         "minima_prominence_sd": 1.0,
+        "merge_radius_bins": 5,
+        "max_neighbor_rank": 3,
         "penalty_zscore": 0.1,
         "noise_scale": 0.01,
     }
@@ -547,6 +571,80 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
         assert informative.dtype == np.bool_
         assert informative.shape == (12,)
         assert informative.all()
+
+
+def test_tree_and_overlap_modes_pass_max_neighbor_rank(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
+    calls: list[tuple[str, int]] = []
+    original_tree = build_candidate_pairs
+    original_overlap = build_pairs_by_scale
+
+    def capture_tree(
+        minima: np.ndarray,
+        n_bins: int,
+        min_size: int,
+        max_size: int,
+        max_neighbor_rank: int = 5,
+    ) -> set[tuple[int, int]]:
+        calls.append(("tree", max_neighbor_rank))
+        return original_tree(
+            minima,
+            n_bins,
+            min_size,
+            max_size,
+            max_neighbor_rank=max_neighbor_rank,
+        )
+
+    def capture_overlap(
+        minima: np.ndarray,
+        n_bins: int,
+        min_size: int,
+        max_size: int,
+        max_neighbor_rank: int = 5,
+    ) -> list[set[tuple[int, int]]]:
+        calls.append(("overlap", max_neighbor_rank))
+        return original_overlap(
+            minima,
+            n_bins,
+            min_size,
+            max_size,
+            max_neighbor_rank=max_neighbor_rank,
+        )
+
+    monkeypatch.setattr("grasstad.cli.build_candidate_pairs", capture_tree)
+    monkeypatch.setattr("grasstad.cli.build_pairs_by_scale", capture_overlap)
+
+    for mode in ("tree", "overlap"):
+        output_path = tmp_path / f"{mode}.tsv"
+        assert (
+            main(
+                [
+                    str(path),
+                    "--mode",
+                    mode,
+                    "--no-balance",
+                    "--min-size",
+                    "3",
+                    "--max-size",
+                    "8",
+                    "--minima-rank-radius",
+                    "2",
+                    "--minima-prominence",
+                    "1.0",
+                    "--max-neighbor-rank",
+                    "3",
+                    "-o",
+                    str(output_path),
+                ]
+            )
+            == 0
+        )
+
+    assert calls == [("tree", 3), ("overlap", 3)]
 
 
 def test_isolated_zero_bin_is_not_a_boundary_candidate(

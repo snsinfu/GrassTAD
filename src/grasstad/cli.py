@@ -134,6 +134,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--max-neighbor-rank",
+        type=int,
+        default=5,
+        help=(
+            "Maximum boundary-rank difference for pairing local minima at one scale. Default: 5."
+        ),
+    )
+    parser.add_argument(
         "--penalty",
         type=float,
         default=0.1,
@@ -180,6 +188,8 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
         parser.error("--minima-prominence must be a nonnegative finite number")
     if arguments.merge_radius < 0:
         parser.error("--merge-radius must be nonnegative")
+    if arguments.max_neighbor_rank < 1:
+        parser.error("--max-neighbor-rank must be at least 1")
     if not math.isfinite(arguments.penalty) or arguments.penalty < 0:
         parser.error("--penalty must be a nonnegative finite number")
     if not math.isfinite(arguments.noise_scale) or arguments.noise_scale < 0:
@@ -275,6 +285,7 @@ def _call_tree_mode(
             chromosome.info.n_bins,
             arguments.min_size,
             arguments.max_size,
+            max_neighbor_rank=arguments.max_neighbor_rank,
         )
         LOG.debug("Calling TAD forest on %s", name)
         roots = call_forest(
@@ -307,6 +318,7 @@ def _call_overlap_mode(
             chromosome.info.n_bins,
             arguments.min_size,
             arguments.max_size,
+            max_neighbor_rank=arguments.max_neighbor_rank,
         )
         LOG.debug("Calling overlapping domains on %s", name)
         domains = call_overlap(
@@ -376,8 +388,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     min_size_bins=arguments.min_size,
                     max_size_bins=arguments.max_size,
                     minima_rank_radius=arguments.minima_rank_radius,
-                    merge_radius_bins=arguments.merge_radius,
                     minima_prominence_sd=arguments.minima_prominence,
+                    merge_radius_bins=arguments.merge_radius,
+                    max_neighbor_rank=arguments.max_neighbor_rank,
                     penalty_zscore=arguments.penalty,
                     noise_scale=arguments.noise_scale,
                 ),
