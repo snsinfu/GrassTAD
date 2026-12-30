@@ -4,15 +4,13 @@ This document describes the TAD calling algorithm implemented by GrassTAD.
 
 GrassTAD follows the OnTAD approach: it detects candidate boundaries by sweeping
 a TopDom-style block-average statistic over window sizes, pairs candidate
-boundaries with dynamic programming, and deconvolves nested TAD signals. The
-main differences from OnTAD are:
+boundaries, and deconvolves nested TAD signals with a partition-recursion
+dynamic program. The main differences from OnTAD are:
 
-- Nearby boundary minima are merged across scales before candidate boundaries
-  are paired.
-- Domain DP scoring uses a damped frequency z-score that masks uninformative
-  bins.
-- A parent TAD is accepted based on its own exclusive score, not on a total
-  score that includes its children.
+- Uninformative bins are masked consistently through boundary detection,
+  domain scoring, and DP block statistics.
+- Domain scoring uses a damped frequency z-score.
+- A parent TAD is accepted based on its own exclusive score.
 - Matrix storage and dynamic programming are restricted to a diagonal band to
   save memory.
 - A separate flat mode reports overlapping domains without a hierarchy.
@@ -137,12 +135,13 @@ An undefined score is not included in sigma or neighborhoods and cannot be a
 local minimum. Chromosome endpoint bins `0` and `L - 1` are always candidate
 boundaries.
 
-### 2.4 Cross-scale boundary merging
+### 2.4 Optional cross-scale boundary merging
 
-Nearby boundary minima from different scales are merged into representatives
-before candidate-pair construction. Merging uses the same per-scale eligible
-boundary lists `B_w` and scale standard deviations `sigma_w` as local-minimum
-detection.
+Cross-scale boundary merging is disabled by default (`--merge-radius 0`). When
+enabled, nearby boundary minima from different scales are merged into
+representatives before candidate-pair construction. Merging uses the same
+per-scale eligible boundary lists `B_w` and scale standard deviations
+`sigma_w` as local-minimum detection.
 
 For each unique internal bin that is a minimum at one or more scales:
 
@@ -163,20 +162,21 @@ scale flag to the nearest selected representative within `R` that is eligible
 (finite score) at that scale, with ties favoring the higher-priority
 representative. If no selected representative within `R` is eligible at that
 scale, the flag is dropped. The suppressed bin's own flags are cleared. The
-default radius is `R = 5`; `R = 0` disables merging.
+default radius is `R = 0`, which disables merging.
 
-Merging is cross-scale, so a boundary supported by several scales can replace
-nearby one-scale minima. With `minima_rank_radius = 5` and `R = 5`, selected representative
-bins are at least 6 bins apart, matching OnTAD's within-scale minimum spacing.
+Merging is cross-scale, so when enabled a boundary supported by several scales
+can replace nearby one-scale minima. With `minima_rank_radius = 5` and `R = 5`,
+selected representative bins are at least 6 bins apart, matching OnTAD's
+within-scale minimum spacing.
 
 ### 2.5 Candidate boundary pairs
 
-The union of merged local minima over all windows gives the candidate boundary
-set. Endpoint bins `0` and `L - 1` are added to every scale. Let `Q` be
-`--max-neighbor-rank` (default `5`). This greedy pre-pairing rule bounds
-candidate pairs per scale and prevents intervals from jumping over many
-same-scale boundary minima. The rank is the position among that scale's local
-minima, not a bin distance.
+The union of local minima over all windows (optionally merged as in section
+2.4) gives the candidate boundary set. Endpoint bins `0` and `L - 1` are added
+to every scale. Let `Q` be `--max-neighbor-rank` (default `5`). The following
+greedy pre-pairing rule bounds candidate pairs per scale and prevents intervals
+from jumping over many same-scale boundary minima. The rank is the position
+among that scale's local minima, not a bin distance.
 
 For each window `w` separately:
 
@@ -187,12 +187,15 @@ For each window `w` separately:
 4. Mark pairs from each local minimum to chromosome endpoint `L - 1`.
 
 Endpoint pairs in steps 3 and 4 are marked independently of `Q`. Union the
-marked pairs across all windows. A pair `(a, b)` is an allowed TAD interval
-when:
+marked pairs across all windows. Candidate pair construction is geometric and
+does not filter by `min_size` or `max_size`. Tree-mode emission applies:
 
 ```text
 min_size <= b - a + 1 <= max_size
 ```
+
+Flat overlap mode explicitly filters its per-scale pairs by the same size
+range before scoring.
 
 ## 3. Frequency scoring for the domain DP
 
@@ -230,20 +233,21 @@ If an exclusive region has no valid cells, the corresponding parent interval is
 not emitted and its selected children are kept. A flank with no valid cells is
 ignored. If neither flank has valid cells, the neutral baseline `0` is used.
 
-## 4. Forest DP
+## 4. Partition-recursion DP
 
-This stage uses the damped frequency z-score `Z` (section 3). Compared with
-OnTAD, GrassTAD changes parent acceptance: the parent threshold uses the
-parent's own score instead of a total score that includes child scores.
+This stage uses the damped frequency z-score `Z` (section 3) and a
+partition-recursion DP over geometric candidate pairs. Its recursion follows
+OnTAD's approach, with the scoring and emission changes described below.
 
 ### 4.1 Exclusive mean and interval score
 
-For an allowed interval `[a, b]` with length `l = b - a + 1`, let its child
-forest be a set of selected TADs contained in `[a, b]`. Children may share a
-boundary with the parent or with each other.
+For a candidate interval `[a, b]` with length `l = b - a + 1`, its children are
+formed by partitioning `[a, b]` into adjacent candidate intervals that share
+boundary bins. Adjacent children may share a boundary with the parent or with
+each other.
 
 The **exclusive mean** is the mean of `Z` over valid cells of the block
-`[a, b] x [a, b]`, excluding all valid cells covered by selected child TAD
+`[a, b] x [a, b]`, excluding all valid cells covered by emitted child TAD
 blocks. When two adjacent child blocks share a boundary bin, their single
 shared diagonal cell is subtracted only once, and only when that cell is
 valid. If the exclusive region has no valid cells, the interval is not
@@ -267,48 +271,49 @@ own_delta(a, b) = exclusive_mean(a, b) - max(left_flank_mean, right_flank_mean) 
 All means in this section are computed over valid cells only; cells involving
 uninformative bins do not contribute.
 
-### 4.2 Own-score threshold for weak parents
+### 4.2 Own-score threshold and partition recursion
 
 OnTAD emits a parent when its total score, including descendant scores, is
-positive. This allows strong children to carry a weak parent whose inter-child
-contacts are not enriched relative to the flanking regions.
+positive. GrassTAD instead checks only `own_delta`, which measures the parent's
+residual contacts after child blocks are removed against the flanking regions.
 
-In GrassTAD, the parent decision uses only `own_delta`, which measures the
-parent's residual contacts after child blocks are removed against the flanking
-regions.
 An interval `[a, b]` is emitted as a TAD only when it has valid exclusive cells
 and `own_delta(a, b) > 0`. Otherwise the interval is not emitted and its
-selected children are promoted to the caller's level. Strong children therefore
-cannot carry a weak parent.
+emitted children are promoted to the caller's level.
 
-The total score used for optimization is retained, but it is never used to
-decide whether a parent interval is emitted.
+Under partition recursion the two rules are equivalent for the emitted
+hierarchy: a weak parent with `own_delta <= 0` has a total score no larger than
+its child partition, so replacing the parent by its partition segments always
+scores better in an enclosing partition. A weak parent is therefore never
+selected, and strong children cannot carry it.
 
-### 4.3 Dynamic programming
+### 4.3 Partition DP and hidden chromosome root
 
-This is the standard interval-scheduling dynamic program over candidate
-intervals, augmented with nested child selection. Forest states are evaluated
-for boundary pairs within the maximum interval span. Left boundaries are
-visited from right to left and right boundaries from left to right, so every
-contained child interval and child forest is available before its parent. For
-each allowed interval `[a, b]` within the size limit:
+Candidate intervals are evaluated in increasing boundary-index span so every
+child interval result is available before its parent. For an allowed interval
+`[a, b]`, a prefix partition DP over the candidate boundaries inside `[a, b]`
+selects adjacent allowed segments maximizing total subtree score. The whole
+interval is an implicit zero-score segment that represents selecting no
+children. Ties prefer the leftmost split, so a zero-score partition selects no
+children.
 
-1. Select the child forest inside `[a, b]` using smaller allowed intervals,
-   allowing gaps and shared boundary bins.
-2. Compute the **exclusive mean** over valid cells by subtracting the union of
-   valid cells covered by selected child blocks.
-3. Compute the flank baseline over valid cells and `own_delta`.
-4. Store the child selection and:
-   - if the exclusive region has valid cells and `own_delta > 0`, emit
-     `[a, b]` and set `tad_score = own_delta`, `tad_mean = exclusive_mean`;
-   - otherwise keep the child selection as the forest for this interval.
+After selecting its child partition, each interval is handled according to
+its span. Intervals shorter than `min_size` cannot emit and cannot contain
+valid emitted descendants. Intervals longer than `max_size` are non-emitting
+filler intervals: they recurse and promote valid emitted descendants, but
+never appear in output. This allows gaps between top-level roots and inside
+the chromosome root without losing valid TADs. Intervals within
+`min_size..max_size` compute the partition, exclusive mean, flank baseline,
+and `own_delta`: if the exclusive region has valid cells and `own_delta > 0`,
+the interval is emitted with `tad_score = own_delta`,
+`tad_mean = exclusive_mean`, and the selected partition nodes as children;
+otherwise its emitted children are promoted to the caller's level.
 
-Forest states are retained for all boundary pairs within the maximum span;
-only allowed intervals within the size limit are scored for emission. After
-the forest pass, a second interval-scheduling pass selects the globally optimal
-set of root TADs across the chromosome. The hierarchy is the nested forest of
-emitted intervals. Each emitted TAD records its parent, or has no parent when
-it is a root. `tad_level` is 1 for roots and increases by one for each nesting
+The whole chromosome `[0, L - 1]` is a hidden level-0 root. It runs the same
+prefix partition DP and is never emitted. Its emitted partition segments (and
+promoted descendants of non-emitting segments) become the level-1 roots in
+left-to-right order. Each emitted TAD records its parent, or has no parent when
+it is a root; `tad_level` is 1 for roots and increases by one for each nesting
 level.
 
 ## 5. Flat overlap mode
@@ -320,9 +325,10 @@ domains without a parent-child hierarchy.
 
 For each window scale `w` in `1, ..., max_size`:
 
-1. Use that scale's merged local minima plus chromosome endpoints as boundary
-   candidates.
-2. Use that scale's marked boundary pairs, filtered by the size range.
+1. Use that scale's local minima (optionally merged as in section 2.4) plus
+   chromosome endpoints as boundary candidates.
+2. Use that scale's geometric boundary pairs, explicitly filtered by the size
+   range.
 3. Score each candidate interval independently on the damped frequency
    z-score `Z`:
 
