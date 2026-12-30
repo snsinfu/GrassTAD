@@ -9,8 +9,8 @@ main differences from OnTAD are:
 
 - Nearby boundary minima are merged across scales before candidate boundaries
   are paired.
-- DP scoring uses a log2(O/E) transformed contact matrix with defined
-  missing-value behavior.
+- Domain DP scoring uses a damped frequency z-score that masks uninformative
+  bins.
 - A parent TAD is accepted based on its own exclusive score, not on a total
   score that includes its children.
 - Matrix storage and dynamic programming are restricted to a diagonal band to
@@ -29,83 +29,43 @@ every score used below depends on contacts at distance at most `2 * max_size`:
 - For each bin `i` and distance `d` in `0, ..., band_width`, the band stores
   `X[i, i + d]`.
 
+If the cooler input has a balancing-weight column and balancing is enabled, the
+observed count on a cell is the balanced value
+`weight[i] * count[i, j] * weight[j]`. Otherwise it is the raw count. Let `F`
+be the filled observed frequency band: non-finite values on diagonal `d` are
+replaced by the finite mean of the same valid portion of diagonal `d`, or by
+zero if that diagonal has no finite value. Sparse absent entries are real zero
+counts and stay zero. Only valid cells with `i + d < L` belong to diagonal `d`;
+band padding beyond the chromosome is ignored.
+
+Before missing-value filling, identify **uninformative bins** from the selected
+count band. A bin is uninformative when neither its band row nor its band
+column contains a finite nonzero value within the valid portion of the band.
+This per-bin mask is used by boundary detection and by domain-DP scoring. A
+band cell `(i, j)` is valid for domain DP scoring only when both endpoint bins
+`i` and `j` are informative.
+
 A candidate TAD is an interval `[a, b]` of bins inclusive, with length
 `l = b - a + 1`. Boundaries `a` and `b` are boundary bins. Adjacent TADs may
 share one boundary bin.
 
-## 2. Distance normalization and log-transform
-
-### 2.1 Balanced counts
-
-If the cooler input has a balancing-weight column and balancing is enabled, the
-observed count `obs[i, j]` is the balanced value
-`weight[i] * count[i, j] * weight[j]`. Otherwise `obs[i, j]` is the raw count. A
-missing balanced value is treated as missing data.
-
-### 2.2 Expected contact frequency P(s)
-
-For each genomic distance `d = j - i`, the expected contact frequency `E[d]`
-is the average of the observed values on diagonal `d`. For cooler input it is
-computed with the same diagonal-average definition as `cooltools`
-`expected_cis`:
-
-- Expected values are calculated per chromosome.
-- The diagonal is included.
-- Values are smoothed over distance. When smoothing leaves a distance
-  undefined, the unsmoothed diagonal average is used.
-
-Let `W[d]` be the number of valid entries used for diagonal `d`. Then
-
-```text
-E[d] = sum_{i} obs[i, i + d] / W[d]
-```
-
-where `obs` is the chosen observed matrix: balanced counts when balancing is
-enabled, raw counts otherwise. If `E[d]` is zero, NaN, or unavailable, the
-normalized value at that distance is neutral zero.
-
-### 2.3 Pseudocount and log2(O/E)
-
-Let `alpha` be the pseudocount. By default `alpha` is the 0.1% quantile of
-positive finite counts across the selected input bands. A user-supplied
-pseudocount overrides it. If no positive count exists, `alpha = 1`.
-
-For each valid observed value:
-
-```text
-Y[i, j] = log2((obs[i, j] + alpha) / (E[j - i] + alpha))
-```
-
-Missing balanced values map to `Y[i, j] = 0`, the neutral value corresponding
-to `O/E = 1`. Absent sparse entries are real zero counts and use the same
-formula with `obs[i, j] = 0`.
-
-## 3. Boundary detection
+## 2. Boundary detection
 
 This stage follows OnTAD's multiscale sweep of the TopDom-style boundary
 statistic.
 
-### 3.1 Boundary frequency matrix
+### 2.1 Boundary frequency matrix
 
-Let `F` be the selected observed count matrix: balanced counts when balancing
-is enabled, raw counts otherwise. A non-finite balanced value on diagonal `d`
-is replaced by the mean of the finite values on the same valid portion of
-diagonal `d`. If a diagonal has no finite value, its missing values become `0`.
-Sparse absent entries are real zero counts and stay zero. Only valid cells
-with `i + d < L` belong to diagonal `d`; band padding beyond the chromosome is
-ignored.
+Boundary block scores use the filled observed frequency band `F` from section
+1. Uninformative bins are excluded from local-minimum candidate positions,
+sigma estimation, and local-minimum neighborhoods. Their cells still enter
+boundary block averages as ordinary entries. Chromosome endpoint bins `0` and
+`L - 1` remain unconditional boundary candidates.
 
-Before missing-value filling, identify uninformative bins from the selected
-count band. A bin is uninformative when neither its band row nor its band
-column contains a finite nonzero value within the valid portion of the band.
-Such bins are excluded from boundary-candidate detection and from boundary
-statistics. Chromosome endpoint bins `0` and `L - 1` remain unconditional
-boundary candidates.
+Domain DP scores use the damped frequency z-score `Z` from section 3 instead
+of `F`.
 
-The log2(O/E) matrix `Y` from section 2 is used by the subsequent DP (sections
-4 and 5).
-
-### 3.2 Multi-scale boundary statistic
+### 2.2 Multi-scale boundary statistic
 
 For a window of half-width `w` (`1 <= w <= max_size`) and an internal boundary
 bin `i` (`1 <= i <= L - 2`), define the left and right half-widths clamped by
@@ -131,11 +91,11 @@ The block is divided by its actual area `w_L * w_R`. Truncating `w_L` and
 therefore candidate boundaries. Endpoint bins `0` and `L - 1` have zero
 scores.
 
-### 3.3 Local minima
+### 2.3 Local minima
 
-When every bin is informative, the candidate boundary axis contains all
-internal bins `1 <= i <= L - 2`. Define the neighborhood around `i` with
-half-width `lsize` as:
+For clarity, first assume that every bin is informative. The candidate
+boundary axis then contains all internal bins `1 <= i <= L - 2`. Define the
+neighborhood around `i` with half-width `lsize` as:
 
 ```text
 N(i) = {k : max(1, i - lsize) <= k <= min(L - 2, i + lsize)}
@@ -179,7 +139,7 @@ and `B[j]` is a local minimum when:
 
 Chromosome endpoint bins `0` and `L - 1` are always candidate boundaries.
 
-### 3.4 Cross-scale boundary merging
+### 2.4 Cross-scale boundary merging
 
 Nearby boundary minima from different scales are merged into representatives
 before candidate-pair construction. Merging uses the same eligible boundary
@@ -208,7 +168,7 @@ Merging is cross-scale, so a boundary supported by several scales can replace
 nearby one-scale minima. With `lsize = 5` and `R = 5`, selected representative
 bins are at least 6 bins apart, matching OnTAD's within-scale minimum spacing.
 
-### 3.5 Candidate boundary pairs
+### 2.5 Candidate boundary pairs
 
 The union of merged local minima over all windows gives the candidate boundary
 set. Endpoint bins `0` and `L - 1` are added to every scale. For each window
@@ -227,12 +187,47 @@ interval when:
 min_size <= b - a + 1 <= max_size
 ```
 
+## 3. Frequency scoring for the domain DP
+
+OnTAD standardizes contact frequencies per genomic distance before interval
+scoring. GrassTAD uses the same z-score idea, with an additive noise-variance
+term and explicit uninformative-bin masking.
+
+### 3.1 Damped frequency z-score
+
+For each distance `d` (`0 <= d <= band_width`), compute the mean `mu_d` and
+population variance `var_d` over valid cells on that diagonal. A cell is valid
+for scoring only when both of its endpoint bins are informative and the cell
+is finite. Let `sigma_1` be the population standard deviation of valid cells on
+distance diagonal `1`, and let `noise_scale` be the user-configured
+`--noise-scale` value (default `0.01`). Define:
+
+```text
+tau = noise_scale * sigma_1
+sigma_eff(d) = sqrt(var_d + tau^2)
+Z[i, i + d] = (F[i, i + d] - mu_d) / sigma_eff(d)
+```
+
+The additive variance term dampens standardization where the empirical
+diagonal variance is small, especially at long distances where contacts are
+sparse. If `sigma_eff(d)` is zero or non-finite, the diagonal score is zero.
+`Z` is centered at zero, the neutral score.
+
+### 3.2 Informative-bin masking
+
+A band cell `(i, j)` is valid for domain-DP scoring only when both bins `i` and
+`j` are informative. Intervals and flanks are averaged over valid cells only,
+so uninformative regions do not bias a domain spanning a gap.
+
+If an exclusive region has no valid cells, the corresponding parent interval is
+not emitted and its selected children are kept. A flank with no valid cells is
+ignored. If neither flank has valid cells, the neutral baseline `0` is used.
+
 ## 4. Forest DP and boundary pairing
 
-This stage follows OnTAD's interval scoring and dynamic programming on the
-log2(O/E) matrix `Y`, with one change in parent acceptance: the parent
-threshold uses the parent's own score instead of a total score that includes
-child scores.
+This stage uses the damped frequency z-score `Z` (section 3). Compared with
+OnTAD, GrassTAD changes parent acceptance: the parent threshold uses the
+parent's own score instead of a total score that includes child scores.
 
 ### 4.1 Exclusive mean and interval score
 
@@ -240,18 +235,21 @@ For an allowed interval `[a, b]` with length `l = b - a + 1`, let its child
 forest be a set of selected TADs contained in `[a, b]`. Children may share a
 boundary with the parent or with each other.
 
-The **exclusive mean** is the mean of `Y` over the block `[a, b] x [a, b]`,
-excluding all cells covered by selected child TAD blocks. When two adjacent
-child blocks share a boundary bin, their single shared diagonal cell is
-subtracted only once.
+The **exclusive mean** is the mean of `Z` over valid cells of the block
+`[a, b] x [a, b]`, excluding all valid cells covered by selected child TAD
+blocks. When two adjacent child blocks share a boundary bin, their single
+shared diagonal cell is subtracted only once, and only when that cell is
+valid. If the exclusive region has no valid cells, the interval is not
+emitted.
 
 The left flank is the `l x l` off-diagonal block immediately to the left of the
 interval, clipped to the chromosome: rows `[max(0, a - l), a - 1]`, columns
 `[a, b]`. The right flank is the corresponding block immediately to the right:
 rows `[a, b]`, columns `[b + 1, min(L - 1, b + l)]`. Each flank mean is the
-average over the existing cells in that block. If neither flank exists, the
-flank baseline is the neutral value `0`. Otherwise the flank baseline is the
-larger of the available left and right flank means.
+average over valid cells in that block; a flank with no valid cells is ignored.
+If neither flank has valid cells, the flank baseline is the neutral value `0`.
+Otherwise the flank baseline is the larger of the available left and right
+flank means.
 
 The own score of interval `[a, b]` is:
 
@@ -259,17 +257,22 @@ The own score of interval `[a, b]` is:
 own_delta(a, b) = exclusive_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
 ```
 
+All means in this section are computed over valid cells only; cells involving
+uninformative bins do not contribute.
+
 ### 4.2 Own-score threshold for weak parents
 
 OnTAD emits a parent when its total score, including descendant scores, is
 positive. This allows strong children to carry a weak parent whose inter-child
 contacts are not enriched relative to the flanking regions.
 
-Here the parent decision uses only `own_delta`, which measures the parent's
-residual contacts after child blocks are removed against the flanking regions.
-An interval `[a, b]` is emitted as a TAD only when `own_delta(a, b) > 0`.
-Otherwise the interval is not emitted and its selected children are promoted
-to the caller's level. Strong children therefore cannot carry a weak parent.
+In GrassTAD, the parent decision uses only `own_delta`, which measures the
+parent's residual contacts after child blocks are removed against the flanking
+regions.
+An interval `[a, b]` is emitted as a TAD only when it has valid exclusive cells
+and `own_delta(a, b) > 0`. Otherwise the interval is not emitted and its
+selected children are promoted to the caller's level. Strong children therefore
+cannot carry a weak parent.
 
 The total score used for optimization is retained, but it is never used to
 decide whether a parent interval is emitted.
@@ -282,12 +285,12 @@ increasing order of length:
 
 1. Select the child forest inside `[a, b]` using smaller allowed intervals,
    allowing gaps and shared boundary bins.
-2. Compute the **exclusive mean** by subtracting the union of selected child
-   blocks.
-3. Compute the flank baseline and `own_delta`.
+2. Compute the **exclusive mean** over valid cells by subtracting the union of
+   valid cells covered by selected child blocks.
+3. Compute the flank baseline over valid cells and `own_delta`.
 4. Store the child selection and:
-   - if `own_delta > 0`, emit `[a, b]` and set `tad_score = own_delta`,
-     `tad_mean = exclusive_mean`;
+   - if the exclusive region has valid cells and `own_delta > 0`, emit
+     `[a, b]` and set `tad_score = own_delta`, `tad_mean = exclusive_mean`;
    - otherwise keep the child selection as the forest for this interval.
 
 Only valid intervals within the size limit are stored. The hierarchy is the
@@ -307,14 +310,16 @@ For each window scale `w` in `1, ..., max_size`:
 1. Use that scale's merged local minima plus chromosome endpoints as boundary
    candidates.
 2. Use that scale's marked boundary pairs, filtered by the size range.
-3. Score each candidate interval independently on the log2(O/E) matrix `Y`:
+3. Score each candidate interval independently on the damped frequency
+   z-score `Z`:
 
 ```text
 flat_score(a, b) = block_mean(a, b) - max(left_flank_mean, right_flank_mean) - penalty
 ```
 
-   Here `block_mean(a, b)` is the mean of `Y` over the full diagonal block
-   `[a, b]`; no child blocks are excluded.
+   Here `block_mean(a, b)` is the mean of `Z` over valid cells in the full
+   diagonal block `[a, b]`; no child blocks are excluded. Intervals with no
+   valid block cells are skipped, and flanks with no valid cells are ignored.
 
 4. Run a flat segmentation DP over that scale's candidate boundaries that
    selects positive-score domains in increasing order, allows gaps, and allows
@@ -343,9 +348,10 @@ chrom	start	end	start_bin	end_bin	start_bin_local	end_bin_local	tad_id	parent_id
 - `tad_id`: unique integer across the output.
 - `parent_id`: parent `tad_id` in tree mode; `NA` for roots and in overlap mode.
 - `tad_level`: 1 for roots; increases by one per nesting level.
-- `tad_mean`: exclusive mean log2(O/E); full block mean in overlap mode.
+- `tad_mean`: exclusive mean damped frequency z-score over valid cells; full
+  block mean over valid cells in overlap mode.
 - `tad_score`: own score from the threshold rule; independent interval score in
-  overlap mode.
+  overlap mode, both in frequency z-score units.
 
 Using full bin boundaries would make adjacent domains that share a boundary
 bin appear to overlap; that is a coordinate artifact, not a biological overlap.
@@ -367,7 +373,8 @@ true overlaps in flat overlap mode still overlap as intended.
 
 ## 7. Complexity
 
-The banded matrix and banded prefix sums require `O(L * max_size)` memory.
-Boundary statistics require `O(L * max_size)` block queries. The dynamic
-programming is restricted to allowed candidate pairs and maximum interval
-length, avoiding dense `L x L` scoring tables.
+The banded matrix, binary validity band, and their banded prefix sums require
+`O(L * max_size)` memory per chromosome. Boundary statistics require
+`O(L * max_size)` block queries. The dynamic programming is restricted to
+allowed candidate pairs and maximum interval length, avoiding dense `L x L`
+scoring tables.
