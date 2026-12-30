@@ -124,8 +124,6 @@ def test_masked_prefixes_exclude_invalid_bins() -> None:
     value_prefix, weight_prefix = masked_prefixes(band, informative)
 
     row0, row1, col0, col1 = 1, 3, 3, 5
-    valid_rows = informative[row0 : row1 + 1]
-    valid_cols = informative[col0 : col1 + 1]
     expected_values = 0.0
     expected_weights = 0.0
     for row in range(row0, row1 + 1):
