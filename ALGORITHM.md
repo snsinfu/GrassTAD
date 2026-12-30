@@ -37,9 +37,9 @@ A Hi-C map can contain bins with no information, which GrassTAD calls
 **uninformative bins**. These are identified from the selected count band: a
 bin is uninformative when neither its band row nor its band column contains a
 finite nonzero value within the valid portion of the band. This per-bin mask is
-used by boundary detection and by domain-DP scoring. A band cell `(i, j)` is
-valid for boundary block statistics and domain-DP scoring only when both
-endpoint bins `i` and `j` are informative.
+used by boundary detection and by domain scoring. A band cell `(i, j)` is
+valid for boundary block statistics and domain scoring only when both endpoint
+bins `i` and `j` are informative.
 
 Even informative bins can contain non-finite cells, for example due to
 balancing. To construct the observed frequency band used by the scores,
@@ -212,7 +212,7 @@ sparse. If `sigma_eff(d)` is zero or non-finite, the diagonal score is zero.
 
 ### 3.2 Informative-bin masking
 
-A band cell `(i, j)` is valid for domain-DP scoring only when both bins `i` and
+A band cell `(i, j)` is valid for domain scoring only when both bins `i` and
 `j` are informative. Intervals and flanks are averaged over valid cells only,
 so uninformative regions do not bias a domain spanning a gap.
 
@@ -220,7 +220,7 @@ If an exclusive region has no valid cells, the corresponding parent interval is
 not emitted and its selected children are kept. A flank with no valid cells is
 ignored. If neither flank has valid cells, the neutral baseline `0` is used.
 
-## 4. Forest DP and boundary pairing
+## 4. Forest DP
 
 This stage uses the damped frequency z-score `Z` (section 3). Compared with
 OnTAD, GrassTAD changes parent acceptance: the parent threshold uses the
@@ -277,8 +277,11 @@ decide whether a parent interval is emitted.
 ### 4.3 Dynamic programming
 
 This is the standard interval-scheduling dynamic program over candidate
-intervals, augmented with nested child selection. For allowed intervals in
-increasing order of length:
+intervals, augmented with nested child selection. Forest states are evaluated
+for boundary pairs within the maximum interval span. Left boundaries are
+visited from right to left and right boundaries from left to right, so every
+contained child interval and child forest is available before its parent. For
+each allowed interval `[a, b]` within the size limit:
 
 1. Select the child forest inside `[a, b]` using smaller allowed intervals,
    allowing gaps and shared boundary bins.
@@ -290,10 +293,13 @@ increasing order of length:
      `[a, b]` and set `tad_score = own_delta`, `tad_mean = exclusive_mean`;
    - otherwise keep the child selection as the forest for this interval.
 
-Only valid intervals within the size limit are stored. The hierarchy is the
-nested forest of emitted intervals. Each emitted TAD records its parent, or has
-no parent when it is a root. `tad_level` is 1 for roots and increases by one for
-each nesting level.
+Forest states are retained for all boundary pairs within the maximum span;
+only allowed intervals within the size limit are scored for emission. After
+the forest pass, a second interval-scheduling pass selects the globally optimal
+set of root TADs across the chromosome. The hierarchy is the nested forest of
+emitted intervals. Each emitted TAD records its parent, or has no parent when
+it is a root. `tad_level` is 1 for roots and increases by one for each nesting
+level.
 
 ## 5. Flat overlap mode
 
@@ -318,9 +324,10 @@ flat_score(a, b) = block_mean(a, b) - max(left_flank_mean, right_flank_mean) - p
    diagonal block `[a, b]`; no child blocks are excluded. Intervals with no
    valid block cells are skipped, and flanks with no valid cells are ignored.
 
-4. Run a flat segmentation DP over that scale's candidate boundaries that
-   selects positive-score domains in increasing order, allows gaps, and allows
-   adjacent domains to share a boundary bin.
+4. Run a weighted interval-scheduling DP over that scale's sorted candidate
+   boundaries that maximizes the total score of selected positive-score
+   intervals, allows gaps, and allows adjacent intervals to share a boundary
+   bin.
 
 Union the selected intervals across all scales and deduplicate exact
 `(chrom, start_bin, end_bin)` intervals by keeping the highest-scoring record.
@@ -352,8 +359,8 @@ chrom	start	end	start_bin	end_bin	start_bin_local	end_bin_local	tad_id	parent_id
 
 Using full bin boundaries would make adjacent domains that share a boundary
 bin appear to overlap; that is a coordinate artifact, not a biological overlap.
-GrassTAD therefore uses boundary-bin midpoints. Adding the chromosome offset to local bin indices
-with chromosome offsets gives global cooler bin indices. Local indices are
+GrassTAD therefore uses boundary-bin midpoints. Adding the chromosome bin
+offset to local bin indices gives global cooler bin indices. Local indices are
 reported separately because the midpoint `start` and the chromosome-end clamp
 on `end` prevent reliable reconstruction from bp coordinates. For an interior
 domain with inclusive local bins `[a, b]`:
