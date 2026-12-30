@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from grasstad.matrix import BandedMatrix, BandedPrefix, MaskedBandedScore
+from grasstad.matrix import BandedMatrix, BandedPrefix, MaskedBandedScore, masked_prefixes
 
 
 def make_symmetric_dense(n_bins: int, seed: int = 0) -> np.ndarray:
@@ -114,6 +114,43 @@ def test_truncated_band_ignores_outside_band() -> None:
         sum(dense[row, col] for row in range(1, 5) for col in range(2, 7) if col >= row)
     )
     assert prefix.diagonal_block_sum(0, 4) == pytest.approx(dense[:5, :5].sum())
+
+
+def test_masked_prefixes_exclude_invalid_bins() -> None:
+    dense = make_symmetric_dense(6, seed=6)
+    informative = np.array([True, False, True, True, False, True], dtype=bool)
+    band = make_banded(dense, band_width=5)
+
+    value_prefix, weight_prefix = masked_prefixes(band, informative)
+
+    row0, row1, col0, col1 = 1, 3, 3, 5
+    valid_rows = informative[row0 : row1 + 1]
+    valid_cols = informative[col0 : col1 + 1]
+    expected_values = 0.0
+    expected_weights = 0.0
+    for row in range(row0, row1 + 1):
+        for col in range(col0, col1 + 1):
+            if not (informative[row] and informative[col]):
+                continue
+            expected_weights += 1.0
+            if col >= row:
+                expected_values += dense[row, col]
+
+    assert value_prefix.upper_rectangle_sum(row0, row1, col0, col1) == pytest.approx(
+        expected_values
+    )
+    assert weight_prefix.upper_rectangle_sum(row0, row1, col0, col1) == pytest.approx(
+        expected_weights
+    )
+
+
+def test_masked_prefixes_reject_invalid_mask() -> None:
+    band = make_banded(make_symmetric_dense(3), band_width=2)
+
+    with pytest.raises(ValueError, match="informative"):
+        masked_prefixes(band, np.array([True, False]))
+    with pytest.raises(ValueError, match="boolean"):
+        masked_prefixes(band, np.array([1, 0, 1]))
 
 
 def test_masked_score_block_stats_exclude_invalid_bins() -> None:

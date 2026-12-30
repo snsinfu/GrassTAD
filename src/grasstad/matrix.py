@@ -140,6 +140,64 @@ class BandedPrefix:
         return total, count
 
 
+def _validate_informative(informative: np.ndarray, n_bins: int) -> np.ndarray:
+    mask = np.asarray(informative)
+    if mask.ndim != 1 or mask.shape[0] != n_bins:
+        raise ValueError("informative must be a 1D array with length n_bins")
+    if mask.dtype != np.bool_:
+        raise ValueError("informative must be a boolean array")
+    return mask
+
+
+def _masked_band(matrix: BandedMatrix, mask: np.ndarray) -> BandedMatrix:
+    values = np.array(matrix.values, dtype=np.float64, copy=True)
+    for distance in range(matrix.band_width + 1):
+        valid_rows = matrix.n_bins - distance
+        if valid_rows <= 0:
+            break
+        valid = mask[:valid_rows] & mask[distance : matrix.n_bins]
+        values[:valid_rows, distance][~valid] = 0.0
+    return BandedMatrix(
+        values=values,
+        n_bins=matrix.n_bins,
+        band_width=matrix.band_width,
+    )
+
+
+def _validity_band(matrix: BandedMatrix, mask: np.ndarray) -> BandedMatrix:
+    values = np.zeros_like(matrix.values, dtype=np.float64)
+    for distance in range(matrix.band_width + 1):
+        valid_rows = matrix.n_bins - distance
+        if valid_rows <= 0:
+            break
+        valid = mask[:valid_rows] & mask[distance : matrix.n_bins]
+        values[:valid_rows, distance] = valid.astype(np.float64)
+    return BandedMatrix(
+        values=values,
+        n_bins=matrix.n_bins,
+        band_width=matrix.band_width,
+    )
+
+
+def masked_prefixes(
+    matrix: BandedMatrix,
+    informative: np.ndarray,
+) -> tuple[BandedPrefix, BandedPrefix]:
+    """Build prefixes for a masked band and its valid-cell indicator.
+
+    A band cell is valid when both endpoint bins are informative. The first
+    prefix sums masked values, with invalid cells set to zero. The second
+    prefix sums 1 for valid cells and 0 for invalid cells.
+    """
+    mask = _validate_informative(informative, matrix.n_bins)
+    masked = _masked_band(matrix, mask)
+    value_prefix = BandedPrefix.from_banded(masked)
+    del masked
+    weights = _validity_band(matrix, mask)
+    weight_prefix = BandedPrefix.from_banded(weights)
+    return value_prefix, weight_prefix
+
+
 @dataclass(frozen=True)
 class MaskedBandedScore:
     """Banded score with a binary valid-cell mask and matching prefixes."""
@@ -156,32 +214,9 @@ class MaskedBandedScore:
         A band cell `(i, j)` is valid only when both endpoint bins are
         informative. Invalid cells contribute zero to score sums and counts.
         """
-        mask = np.asarray(informative)
-        if mask.ndim != 1 or mask.shape[0] != score.n_bins:
-            raise ValueError("informative must be a 1D array with length n_bins")
-        if mask.dtype != np.bool_:
-            raise ValueError("informative must be a boolean array")
-
-        weights_values = np.zeros_like(score.values, dtype=np.float64)
-        for distance in range(score.band_width + 1):
-            valid_rows = score.n_bins - distance
-            if valid_rows <= 0:
-                break
-            valid = mask[:valid_rows] & mask[distance : score.n_bins]
-            weights_values[:valid_rows, distance] = valid.astype(np.float64)
-
-        masked_values = np.array(score.values, dtype=np.float64, copy=True)
-        masked_values[weights_values == 0.0] = 0.0
-        values = BandedMatrix(
-            values=masked_values,
-            n_bins=score.n_bins,
-            band_width=score.band_width,
-        )
-        weights = BandedMatrix(
-            values=weights_values,
-            n_bins=score.n_bins,
-            band_width=score.band_width,
-        )
+        mask = _validate_informative(informative, score.n_bins)
+        values = _masked_band(score, mask)
+        weights = _validity_band(score, mask)
         return cls(
             values=values,
             prefix=BandedPrefix.from_banded(values),
