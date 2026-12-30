@@ -10,10 +10,8 @@ requires-python = ">=3.11,<3.15"
 license = { text = "MIT" }
 dependencies = [
     "cooler",
-    "cooltools",
     "numba>=0.68.1",
     "numpy",
-    "pandas",
 ]
 
 [project.scripts]
@@ -21,6 +19,7 @@ grasstad = "grasstad.cli:entry"
 
 [dependency-groups]
 dev = [
+    "pandas",
     "pytest",
     "ruff",
     "ty",
