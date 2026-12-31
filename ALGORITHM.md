@@ -244,6 +244,9 @@ formed by partitioning `[a, b]` into adjacent candidate intervals that share
 boundary bins. Adjacent children may share a boundary with the parent or with
 each other.
 
+The **full block mean** `block_mean(a, b)` is the mean of `Z` over valid cells
+of the block `[a, b] x [a, b]`. It is reported as `tad_mean`.
+
 The **exclusive mean** is the mean of `Z` over valid cells of the block
 `[a, b] x [a, b]`, excluding all valid cells covered by emitted child TAD
 blocks. When two adjacent child blocks share a boundary bin, their single
@@ -308,8 +311,8 @@ recurse, and their valid emitted descendants are promoted to the caller. This
 allows gaps between top-level roots and inside the chromosome root.
 
 An interval within the size range is emitted when its score is positive, with
-`tad_score = score`, `tad_mean = exclusive_mean`, and the selected partition
-nodes as children. Otherwise, its emitted children are promoted to the caller's
+`tad_score = score`, `tad_mean = block_mean`, and the selected partition nodes
+as children. Otherwise, its emitted children are promoted to the caller's
 level.
 
 The whole chromosome `[0, L - 1]` is a hidden level-0 root. It runs the same
@@ -372,8 +375,7 @@ chrom	start	end	start_bin	end_bin	start_bin_local	end_bin_local	tad_id	parent_id
 - `tad_id`: unique integer across the output.
 - `parent_id`: parent `tad_id` in tree mode; `NA` for roots and in overlap mode.
 - `tad_level`: 1 for roots; increases by one per nesting level.
-- `tad_mean`: exclusive mean damped frequency z-score over valid cells; full
-  block mean over valid cells in overlap mode.
+- `tad_mean`: full block mean damped frequency z-score over valid cells.
 - `tad_score`: interval score in frequency z-score units.
 
 Using full bin boundaries would make adjacent domains that share a boundary

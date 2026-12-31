@@ -100,13 +100,13 @@ def _partition_children(
     return children
 
 
-def _exclusive_stats(
+def _interval_stats(
     score: MaskedBandedScore,
     start_bin: int,
     end_bin: int,
     children: list[TadNode],
-) -> tuple[float, float]:
-    """Return block sums and valid counts not covered by emitted children."""
+) -> tuple[float, float, float]:
+    """Return exclusive sums and counts plus the full block mean."""
     total_sum, total_count = score.block_stats(start_bin, end_bin)
     children_sum = 0.0
     children_count = 0.0
@@ -120,7 +120,8 @@ def _exclusive_stats(
             children_sum -= shared_score
             children_count -= shared_weight
         previous_end = child.end_bin
-    return total_sum - children_sum, total_count - children_count
+    block_mean = total_sum / total_count if total_count > 0.0 else 0.0
+    return total_sum - children_sum, total_count - children_count, block_mean
 
 
 def _flank_baseline(score: MaskedBandedScore, start_bin: int, end_bin: int) -> float:
@@ -189,12 +190,13 @@ def call_partition(
         if length > max_size:
             return _PartitionResult(score=best_sum, node=None, emitted_nodes=children)
 
-        exclusive_sum, exclusive_count = _exclusive_stats(score, start_bin, end_bin, children)
+        exclusive_sum, exclusive_count, block_mean = _interval_stats(
+            score, start_bin, end_bin, children
+        )
         if exclusive_count > 0.0:
             exclusive_mean = exclusive_sum / exclusive_count
             delta = exclusive_mean - _flank_baseline(score, start_bin, end_bin) - penalty
         else:
-            exclusive_mean = 0.0
             delta = float("-inf")
 
         full_score = best_sum + delta
@@ -202,7 +204,7 @@ def call_partition(
             node = TadNode(
                 start_bin=start_bin,
                 end_bin=end_bin,
-                mean=float(exclusive_mean),
+                mean=float(block_mean),
                 score=float(full_score),
                 children=children,
             )

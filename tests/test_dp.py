@@ -27,7 +27,7 @@ def node_signature(node: TadNode) -> tuple[int, int]:
     return node.start_bin, node.end_bin
 
 
-def test_partition_parent_keeps_partition_children_and_exclusive_mean() -> None:
+def test_partition_parent_keeps_partition_children_and_full_mean() -> None:
     n_bins = 13
     dense = np.zeros((n_bins, n_bins), dtype=np.float64)
     for start, end in ((1, 5), (5, 10)):
@@ -47,7 +47,7 @@ def test_partition_parent_keeps_partition_children_and_exclusive_mean() -> None:
     assert len(roots) == 1
     parent = roots[0]
     assert node_signature(parent) == (1, 10)
-    assert parent.mean == pytest.approx(0.8)
+    assert parent.mean == pytest.approx(0.92)
     assert parent.score == pytest.approx(sum(child.score for child in parent.children) + 0.7)
     assert [node_signature(child) for child in parent.children] == [(1, 5), (5, 10)]
     for child in parent.children:
