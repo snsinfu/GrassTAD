@@ -296,7 +296,7 @@ different subpopulations, or domains detected at different scales, can overlap
 without forming a clean nesting hierarchy. Flat overlap mode reports such
 domains without a parent-child hierarchy.
 
-### 5.1 Boundary orientation and equivalence classes
+### 5.1 Orientation-aware boundary clusters
 
 Local minima across scales may contain several nearby candidates for the same
 boundary. Tree mode selects an optimal subset through the partition DP, while
@@ -305,10 +305,12 @@ consolidation, those per-scale selections produce near-duplicate overlap
 domains. Removing or merging nearby boundaries would also discard genuine small
 domains bounded by close minima.
 
-Overlap mode therefore labels boundary candidates into orientation-aware
-equivalence classes to distinguish shifted detections of one boundary from
-boundaries that delimit different domains. These labels never remove
-boundaries; all local minima remain candidates for pairing and scoring.
+Overlap mode therefore groups nearby boundary candidates into
+orientation-aware boundary clusters to distinguish shifted detections of one
+boundary from boundaries that delimit different domains. A boundary cluster is
+a group of nearby candidate bins that are likely to represent the same
+boundary. Cluster membership never removes boundaries; all local minima remain
+candidates for pairing and scoring.
 
 For each scale-local minimum bin `i` at window `w`, define upstream and
 downstream diagonal block means using the same clipped widths `w_L` and `w_R`
@@ -357,30 +359,30 @@ Here `j_i` is the rank of bin `i` in `B_w`, and `N_w(j_i)` is its rank
 neighborhood in the same scale. Let `R` be `--overlap-cluster-radius` (default
 `5`).
 
-Each equivalence class has one representative bin and a class orientation. A
-new class starts neutral. When the first closing or opening candidate joins
-the class, the class orientation becomes that strong orientation.
+Each boundary cluster has one representative bin and a cluster orientation. A
+new cluster starts neutral. When the first closing or opening candidate joins
+the cluster, the cluster orientation becomes that strong orientation.
 
-To build equivalence classes, stronger candidates establish class
+To build boundary clusters, stronger candidates establish cluster
 representatives first, so weaker nearby candidates can attach to a stable
 representative. Process internal candidate bins in descending support,
 descending `max_prominence`, then ascending bin index. For each candidate, find
-the nearest representative within `R` bins whose class orientation is
-compatible. Assign the candidate to that class when one exists; otherwise
-create a new class with the candidate as representative.
+the nearest representative within `R` bins whose cluster orientation is
+compatible. Assign the candidate to that cluster when one exists; otherwise
+create a new cluster with the candidate as representative.
 
 Compatibility rules:
 
-- A closing candidate joins a closing class or a neutral class. A neutral class
-  promoted this way becomes closing.
-- An opening candidate joins an opening class or a neutral class. A neutral
-  class promoted this way becomes opening.
-- A wildcard candidate joins any class. Joining does not change the class
+- A closing candidate joins a closing cluster or a neutral cluster. A neutral
+  cluster promoted this way becomes closing.
+- An opening candidate joins an opening cluster or a neutral cluster. A
+  neutral cluster promoted this way becomes opening.
+- A wildcard candidate joins any cluster. Joining does not change the cluster
   orientation.
 
-Wildcards therefore never bridge opposite strong orientations into one class.
-With `R = 0`, every candidate bin forms its own class. The class map is used
-only for overlap-domain deduplication as described in section 5.3.
+Wildcards therefore never bridge opposite strong orientations into one
+cluster. With `R = 0`, every candidate bin forms its own cluster. The cluster
+map is used only for overlap-domain deduplication as described in section 5.3.
 
 ### 5.2 Per-scale domain selection
 
@@ -414,12 +416,12 @@ After all scales are processed:
 2. Deduplicate exact `(chrom, start_bin, end_bin)` intervals, keeping the
    highest-scoring record.
 3. Map each remaining domain to
-   `(class(start_bin), class(end_bin))` using section 5.1.
-4. Keep the highest-scoring domain for each class pair. Break ties by smaller
+   `(cluster(start_bin), cluster(end_bin))` using section 5.1.
+4. Keep the highest-scoring domain for each cluster pair. Break ties by smaller
    start bin, then smaller end bin.
 
-Chromosome endpoints are separate singleton classes. Domains with different
-endpoint class pairs remain in the output even when they partially overlap or
+Chromosome endpoints are separate singleton clusters. Domains with different
+endpoint cluster pairs remain in the output even when they partially overlap or
 one contains the other. Every emitted domain has `parent_id = NA` and
 `tad_level = 1`. Because no hierarchy is built in this mode, `tad_mean` is the
 full block mean and does not exclude other domains.
