@@ -8,6 +8,7 @@ and row `n_bins - 1` are chromosome endpoint bins.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from logging import getLogger
 
 import numpy as np
@@ -17,6 +18,12 @@ from grasstad.matrix import BandedMatrix, masked_prefixes
 
 LOG = getLogger(__name__)
 DEFAULT_ORIENTATION_THRESHOLD = 0.05
+
+
+@dataclass
+class _BoundaryClass:
+    representative: int
+    orientation: int  # 1 closing, -1 opening, 0 neutral/wildcard
 
 
 @njit(cache=True)
@@ -357,66 +364,124 @@ def find_scale_minima(
     )
 
 
-def merge_close_boundaries(
+def _singleton_cluster_map(candidate_bins: Sequence[int], n_bins: int) -> dict[int, int]:
+    bins = sorted({*candidate_bins, 0, n_bins - 1})
+    return {boundary: class_id for class_id, boundary in enumerate(bins)}
+
+
+def _nearest_compatible_class(
+    classes: Sequence[_BoundaryClass],
+    boundary: int,
+    orientation: int,
+    radius: int,
+) -> int | None:
+    """Return the nearest class index compatible with a candidate orientation."""
+    best_class_id: int | None = None
+    best_distance: int | None = None
+    for class_id, boundary_class in enumerate(classes):
+        distance = abs(boundary - boundary_class.representative)
+        if distance > radius:
+            continue
+        if (
+            orientation != 0
+            and boundary_class.orientation != 0
+            and orientation != boundary_class.orientation
+        ):
+            continue
+        if best_distance is None or distance < best_distance:
+            best_class_id = class_id
+            best_distance = distance
+    return best_class_id
+
+
+def cluster_boundary_candidates(
     scores: np.ndarray,
     minima: np.ndarray,
+    orientation: np.ndarray,
     minima_rank_radius: int,
     radius: int,
     informative: np.ndarray | None = None,
-) -> np.ndarray:
-    """Merge nearby boundary minima across scales into representative bins.
+    orientation_threshold: float = DEFAULT_ORIENTATION_THRESHOLD,
+) -> dict[int, int]:
+    """Label nearby boundary candidates with orientation-aware equivalence classes.
 
-    Candidates are prioritized by the number of scales where the bin is a
-    minimum, then by maximum normalized prominence. A candidate within
-    `radius` bins of an already selected representative is suppressed and its
-    minimum flags are transferred to a representative eligible at that scale.
-    Prominence uses the same per-scale finite eligible positions and sigma as
-    local-minimum detection.
+    Each local minimum gets a per-scale label from its signed flank asymmetry:
+    closing above `orientation_threshold`, opening below `-orientation_threshold`,
+    and neutral otherwise. Per-scale labels are combined into closing, opening,
+    or wildcard per bin, where wildcard is used when ambiguous or only neutral
+    labels occur.
+
+    Candidates are processed by descending support, descending maximum
+    prominence, then ascending bin index. In this order, a candidate greedily
+    joins the nearest representative within `radius` when compatible with the
+    class orientation. Wildcard candidates join any class without changing its
+    orientation, while closing/opening candidates join only matching or
+    still-neutral classes and promote a neutral class. Boundaries are never
+    removed.
 
     Args:
-        scores: 2D array with shape `(n_bins, max_size)`.
+        scores: 2D boundary score array with shape `(n_bins, n_scales)`.
         minima: Boolean local-minima array with the same shape as `scores`.
+        orientation: Signed flank asymmetry array with the same shape.
         minima_rank_radius: Neighborhood half-width in eligible boundary ranks.
-        radius: Maximum bin distance at which two boundaries are merged.
+        radius: Maximum bin distance for assigning a class member.
         informative: Optional boolean mask of length `n_bins`; `False` excludes
-            a bin from the eligible positions used for prominence and sigma.
+            a bin from eligible positions used for prominence and sigma.
+        orientation_threshold: Minimum absolute asymmetry for a strong
+            opening/closing label.
 
     Returns:
-        Boolean minima array with the same shape as `minima`.
+        Mapping from candidate bin index to class ID. All local-minimum bins
+        and chromosome endpoints are included with one class ID per bin.
     """
-    if scores.ndim != 2 or minima.ndim != 2:
-        raise ValueError("scores and minima must be 2D arrays")
-    if scores.shape != minima.shape:
-        raise ValueError("scores and minima must have the same shape")
+    if scores.ndim != 2 or minima.ndim != 2 or orientation.ndim != 2:
+        raise ValueError("scores, minima, and orientation must be 2D arrays")
+    if scores.shape != minima.shape or scores.shape != orientation.shape:
+        raise ValueError("scores, minima, and orientation must have the same shape")
+    if not np.isfinite(orientation_threshold) or orientation_threshold < 0:
+        raise ValueError("orientation_threshold must be a nonnegative finite number")
 
-    merged = np.array(minima, dtype=np.bool_, copy=True)
     n_bins = scores.shape[0]
     mask = _validate_informative(n_bins, informative)
-    if radius <= 0 or not np.any(merged) or n_bins < 3:
-        return merged
+    candidate_bins = [
+        int(boundary)
+        for boundary in np.flatnonzero(np.any(minima, axis=1))
+        if 0 < boundary < n_bins - 1
+    ]
+    if n_bins <= 0:
+        return {}
+    if radius <= 0 or n_bins < 3 or not candidate_bins:
+        return _singleton_cluster_map(candidate_bins, n_bins)
 
     scores_array = np.ascontiguousarray(scores, dtype=np.float64)
+    orientation_array = np.ascontiguousarray(orientation, dtype=np.float64)
     sigmas = _scale_sigmas_kernel(scores_array, mask)
     positions_by_scale = _scale_positions(scores_array, mask)
 
-    candidates: list[tuple[int, float, int]] = []
-    for boundary in np.flatnonzero(np.any(merged, axis=1)):
-        boundary_int = int(boundary)
-        if boundary_int <= 0 or boundary_int >= n_bins - 1:
-            continue
+    # Tuple of (negative support, negative max prominence, bin, orientation) for
+    # priority-ordering of candidates.
+    candidates: list[tuple[int, float, int, int]] = []
+    for boundary in candidate_bins:
         eligible_scales: list[tuple[int, np.ndarray, int]] = []
-        for scale_value in np.flatnonzero(merged[boundary_int]):
+        for scale_value in np.flatnonzero(minima[boundary]):
             scale_index = int(scale_value)
             positions = positions_by_scale[scale_index]
-            rank = int(np.searchsorted(positions, boundary_int))
-            if rank < positions.size and positions[rank] == boundary_int:
+            rank = int(np.searchsorted(positions, boundary))
+            if rank < positions.size and positions[rank] == boundary:
                 eligible_scales.append((scale_index, positions, rank))
         if not eligible_scales:
             continue
 
-        support = len(eligible_scales)
+        has_closing = False
+        has_opening = False
         max_prominence = 0.0
         for scale_index, positions, rank in eligible_scales:
+            asymmetry = float(orientation_array[boundary, scale_index])
+            if asymmetry >= orientation_threshold:
+                has_closing = True
+            elif asymmetry <= -orientation_threshold:
+                has_opening = True
+
             sigma = float(sigmas[scale_index])
             if sigma <= 0.0:
                 continue
@@ -424,35 +489,45 @@ def merge_close_boundaries(
             high = min(positions.size - 1, rank + minima_rank_radius)
             neighborhood_positions = positions[low : high + 1]
             neighborhood_max = float(np.max(scores_array[neighborhood_positions, scale_index]))
-            prominence = (neighborhood_max - float(scores_array[boundary_int, scale_index])) / sigma
+            prominence = (neighborhood_max - float(scores_array[boundary, scale_index])) / sigma
             if prominence > max_prominence:
                 max_prominence = prominence
-        candidates.append((-support, -max_prominence, boundary_int))
 
-    candidates.sort()
-    selected: list[tuple[int, int]] = []
-    suppressed: list[int] = []
-    for _, _, boundary in candidates:
-        if any(abs(boundary - representative) <= radius for representative, _ in selected):
-            suppressed.append(boundary)
+        if has_closing and not has_opening:
+            candidate_orientation = 1
+        elif has_opening and not has_closing:
+            candidate_orientation = -1
         else:
-            selected.append((boundary, len(selected)))
+            candidate_orientation = 0
+        candidates.append((-len(eligible_scales), -max_prominence, boundary, candidate_orientation))
 
-    for boundary in suppressed:
-        for scale_value in np.flatnonzero(minima[boundary]):
-            scale_index = int(scale_value)
-            eligible_representatives = [
-                (abs(boundary - representative), priority, representative)
-                for representative, priority in selected
-                if abs(boundary - representative) <= radius
-                and np.isfinite(scores_array[representative, scale_index])
-            ]
-            if eligible_representatives:
-                _, _, representative = min(eligible_representatives)
-                merged[representative, scale_index] = True
-        merged[boundary, :] = False
+    # Cluster candidates into equivalence classes in the priority order (first one
+    # becomes the representative).
+    candidates.sort()
+    classes: list[_BoundaryClass] = []
+    mapping: dict[int, int] = {}
+    for _, _, boundary, candidate_orientation in candidates:
+        class_id = _nearest_compatible_class(
+            classes,
+            boundary,
+            candidate_orientation,
+            radius,
+        )
+        if class_id is None:
+            class_id = len(classes)
+            classes.append(_BoundaryClass(boundary, candidate_orientation))
+        elif classes[class_id].orientation == 0:
+            # A strong candidate promotes a neutral class; wildcards never change it.
+            classes[class_id].orientation = candidate_orientation
+        mapping[boundary] = class_id
 
-    return merged
+    # Chromosome endpoints map to their own classes.
+    next_class_id = len(classes)
+    for endpoint in (0, n_bins - 1):
+        if endpoint not in mapping:
+            mapping[endpoint] = next_class_id
+            next_class_id += 1
+    return mapping
 
 
 def scale_boundaries(minima: np.ndarray, scale_index: int, n_bins: int) -> list[int]:

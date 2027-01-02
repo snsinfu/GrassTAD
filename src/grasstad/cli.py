@@ -21,7 +21,6 @@ from grasstad.boundaries import (
     compute_boundary_scores,
     filter_pairs_by_size,
     find_scale_minima,
-    merge_close_boundaries,
 )
 from grasstad.dp import call_partition
 from grasstad.frequency import (
@@ -254,13 +253,6 @@ def _prepare_chromosome(
         scores,
         arguments.minima_rank_radius,
         arguments.minima_prominence,
-        informative=informative,
-    )
-    minima = merge_close_boundaries(
-        scores,
-        minima,
-        arguments.minima_rank_radius,
-        arguments.merge_radius,
         informative=informative,
     )
     zscore = frequency_zscore(

@@ -17,7 +17,7 @@ from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
     compute_boundary_scores,
-    merge_close_boundaries,
+    find_scale_minima,
 )
 from grasstad.cli import LOG_DATE_FORMAT, LOG_FORMAT, build_parser, main
 from grasstad.matrix import BandedMatrix
@@ -515,28 +515,46 @@ def test_overlap_mode_end_to_end(tmp_path: Path) -> None:
     assert all(3 <= size <= 10 for size in sizes)
 
 
-def test_tree_and_overlap_modes_use_merged_boundaries(
+def test_tree_and_overlap_modes_preserve_boundary_minima(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "matrix.cool"
     write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
-    calls: list[tuple[int, int, np.ndarray | None]] = []
+    expected_minima = np.zeros((12, 8), dtype=bool)
+    expected_minima[5, 0] = True
+    calls: list[tuple[str, np.ndarray]] = []
+    original_tree = build_candidate_pairs
+    original_overlap = build_pairs_by_scale
 
-    def suppress_all_boundaries(
+    def fake_minima(
         scores: np.ndarray,
-        minima: np.ndarray,
         minima_rank_radius: int,
-        radius: int,
+        minima_prominence: float,
         informative: np.ndarray | None = None,
     ) -> np.ndarray:
-        calls.append((minima_rank_radius, radius, informative))
-        return np.zeros_like(minima)
+        assert scores.shape == expected_minima.shape
+        return expected_minima.copy()
 
-    monkeypatch.setattr(
-        "grasstad.cli.merge_close_boundaries",
-        suppress_all_boundaries,
-    )
+    def capture_tree(
+        minima: np.ndarray,
+        n_bins: int,
+        max_neighbor_rank: int = 5,
+    ) -> set[tuple[int, int]]:
+        calls.append(("tree", minima.copy()))
+        return original_tree(minima, n_bins, max_neighbor_rank=max_neighbor_rank)
+
+    def capture_overlap(
+        minima: np.ndarray,
+        n_bins: int,
+        max_neighbor_rank: int = 5,
+    ) -> list[set[tuple[int, int]]]:
+        calls.append(("overlap", minima.copy()))
+        return original_overlap(minima, n_bins, max_neighbor_rank=max_neighbor_rank)
+
+    monkeypatch.setattr("grasstad.cli.find_scale_minima", fake_minima)
+    monkeypatch.setattr("grasstad.cli.build_candidate_pairs", capture_tree)
+    monkeypatch.setattr("grasstad.cli.build_pairs_by_scale", capture_overlap)
 
     for mode in ("tree", "overlap"):
         output_path = tmp_path / f"{mode}.tsv"
@@ -555,8 +573,6 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
                     "2",
                     "--minima-prominence",
                     "1.0",
-                    "--merge-radius",
-                    "4",
                     "--penalty",
                     "0.1",
                     "-o",
@@ -565,16 +581,10 @@ def test_tree_and_overlap_modes_use_merged_boundaries(
             )
             == 0
         )
-        lines = output_path.read_text().splitlines()
-        assert lines == ["\t".join(HEADER)]
 
-    assert len(calls) == 2
-    for minima_rank_radius, radius, informative in calls:
-        assert (minima_rank_radius, radius) == (2, 4)
-        assert informative is not None
-        assert informative.dtype == np.bool_
-        assert informative.shape == (12,)
-        assert informative.all()
+    assert [mode for mode, _ in calls] == ["tree", "overlap"]
+    for _, minima in calls:
+        assert np.array_equal(minima, expected_minima)
 
 
 def test_tree_and_overlap_modes_pass_max_neighbor_rank(
@@ -655,22 +665,20 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
 
     informative_masks: list[np.ndarray | None] = []
     boundary_masks: list[np.ndarray | None] = []
-    original_merge = merge_close_boundaries
+    original_minima = find_scale_minima
     original_scores = compute_boundary_scores
 
     def capture_mask(
         scores: np.ndarray,
-        minima: np.ndarray,
         minima_rank_radius: int,
-        radius: int,
+        minima_prominence: float,
         informative: np.ndarray | None = None,
     ) -> np.ndarray:
         informative_masks.append(None if informative is None else informative.copy())
-        return original_merge(
+        return original_minima(
             scores,
-            minima,
             minima_rank_radius,
-            radius,
+            minima_prominence,
             informative=informative,
         )
 
@@ -682,7 +690,7 @@ def test_isolated_zero_bin_is_not_a_boundary_candidate(
         boundary_masks.append(None if informative is None else informative.copy())
         return original_scores(frequency, max_size, informative=informative)
 
-    monkeypatch.setattr("grasstad.cli.merge_close_boundaries", capture_mask)
+    monkeypatch.setattr("grasstad.cli.find_scale_minima", capture_mask)
     monkeypatch.setattr("grasstad.cli.compute_boundary_scores", capture_boundary_mask)
 
     for mode in ("tree", "overlap"):

@@ -6,11 +6,11 @@ import pytest
 from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
+    cluster_boundary_candidates,
     compute_boundary_orientation,
     compute_boundary_scores,
     filter_pairs_by_size,
     find_scale_minima,
-    merge_close_boundaries,
     pairs_for_scale,
     scale_boundaries,
 )
@@ -469,161 +469,218 @@ def test_find_scale_minima_validates_informative_mask() -> None:
         )
 
 
-def test_merge_close_boundaries_prefers_support_then_prominence() -> None:
-    scores = np.tile(np.arange(9, dtype=np.float64)[:, None], (1, 2))
-    scores[2, 0] = 2.0
-    scores[4, 0] = 2.0
-    scores[2, 1] = 0.0
-    scores[4, 1] = 2.0
+def test_cluster_boundary_candidates_groups_compatible_orientations() -> None:
+    n_bins = 15
+    scores = np.full((n_bins, 1), 10.0, dtype=np.float64)
+    for boundary in (2, 4, 6):
+        scores[boundary, 0] = 5.0
     minima = np.zeros_like(scores, dtype=bool)
-    minima[2, 0] = True
-    minima[4, 0] = True
-    minima[2, 1] = True
+    minima[[2, 4, 6], 0] = True
+    orientation = np.zeros_like(scores)
+    orientation[2, 0] = 0.3
+    orientation[4, 0] = 0.3
+    orientation[6, 0] = -0.3
 
-    merged = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=2)
-
-    assert not merged[4].any()
-    assert merged[2, 0]
-    assert merged[2, 1]
-
-    single_support = np.zeros_like(scores, dtype=bool)
-    single_support[2, 0] = True
-    single_support[4, 0] = True
-    prominence_scores = np.full_like(scores, 10.0)
-    prominence_scores[2, 0] = 5.0
-    prominence_scores[4, 0] = 1.0
-    prominence_scores[:, 1] = np.arange(9, dtype=np.float64)
-
-    promoted = merge_close_boundaries(
-        prominence_scores, single_support, minima_rank_radius=2, radius=2
-    )
-
-    assert promoted[4, 0]
-    assert not promoted[2, 0]
-
-
-def test_merge_close_boundaries_transfers_flags_to_nearest_representative() -> None:
-    scores = np.tile(np.arange(12, dtype=np.float64)[:, None], (1, 2))
-    minima = np.zeros((12, 2), dtype=bool)
-    minima[5, 0] = True
-    minima[7, 0] = True
-    minima[3, 1] = True
-    minima[7, 1] = True
-
-    merged = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=2)
-
-    assert merged[7, 0]
-    assert merged[7, 1]
-    assert merged[3, 1]
-    assert not merged[5].any()
-    assert not merged[3, 0]
-
-
-def test_merge_close_boundaries_radius_boundary_and_disable() -> None:
-    scores = np.tile(np.arange(10, dtype=np.float64)[:, None], (1, 1))
-    minima = np.zeros((10, 1), dtype=bool)
-    minima[2, 0] = True
-    minima[5, 0] = True
-
-    kept = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=2)
-    assert kept[2, 0] and kept[5, 0]
-
-    merged = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=3)
-    assert merged[2, 0]
-    assert not merged[5, 0]
-
-    disabled = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=0)
-    assert np.array_equal(disabled, minima)
-    assert disabled is not minima
-
-
-def test_merge_close_boundaries_uses_filtered_prominence() -> None:
-    scores = np.ones((11, 1), dtype=np.float64)
-    scores[8, 0] = 100.0
-    minima = np.zeros((11, 1), dtype=bool)
-    minima[3, 0] = True
-    minima[7, 0] = True
-
-    unmasked = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=4)
-    assert unmasked[7, 0]
-    assert not unmasked[3].any()
-
-    informative = np.ones(11, dtype=bool)
-    informative[8] = False
-    masked = merge_close_boundaries(
+    mapping = cluster_boundary_candidates(
         scores,
         minima,
+        orientation,
+        minima_rank_radius=2,
+        radius=2,
+    )
+
+    assert mapping[2] == mapping[4]
+    assert mapping[6] != mapping[2]
+    assert set(mapping) == {0, 2, 4, 6, n_bins - 1}
+
+
+def test_cluster_boundary_candidates_wildcards_do_not_bridge_opposites() -> None:
+    n_bins = 11
+    scores = np.tile(np.arange(n_bins, dtype=np.float64)[:, None], (1, 2))
+    minima = np.zeros((n_bins, 2), dtype=bool)
+    minima[3, :] = True
+    minima[1, 0] = True
+    minima[5, 0] = True
+    orientation = np.zeros_like(scores)
+    orientation[1, 0] = 0.5
+    orientation[5, 0] = -0.5
+
+    mapping = cluster_boundary_candidates(
+        scores,
+        minima,
+        orientation,
+        minima_rank_radius=2,
+        radius=2,
+    )
+
+    assert mapping[1] == mapping[3]
+    assert mapping[5] != mapping[3]
+
+
+def test_cluster_boundary_candidates_wildcard_does_not_change_strong_class() -> None:
+    n_bins = 11
+    scores = np.tile(np.arange(n_bins, dtype=np.float64)[:, None], (1, 2))
+    minima = np.zeros((n_bins, 2), dtype=bool)
+    minima[3, :] = True
+    minima[1, 0] = True
+    minima[5, 0] = True
+    orientation = np.zeros_like(scores)
+    orientation[3, :] = 0.5
+    orientation[5, 0] = -0.5
+
+    mapping = cluster_boundary_candidates(
+        scores,
+        minima,
+        orientation,
+        minima_rank_radius=2,
+        radius=2,
+    )
+
+    assert mapping[1] == mapping[3]
+    assert mapping[5] != mapping[3]
+
+
+def test_cluster_boundary_candidates_combines_per_scale_labels() -> None:
+    n_bins = 11
+    scores = np.tile(np.arange(n_bins, dtype=np.float64)[:, None], (1, 2))
+    minima = np.zeros((n_bins, 2), dtype=bool)
+    minima[3, :] = True
+    minima[1, 0] = True
+    minima[5, 0] = True
+    orientation = np.zeros_like(scores)
+    orientation[3, 0] = 0.5
+    orientation[3, 1] = -0.5
+    orientation[1, 0] = 0.5
+    orientation[5, 0] = -0.5
+
+    mapping = cluster_boundary_candidates(
+        scores,
+        minima,
+        orientation,
+        minima_rank_radius=2,
+        radius=2,
+    )
+
+    assert mapping[1] == mapping[3]
+    assert mapping[5] != mapping[3]
+
+
+def test_cluster_boundary_candidates_classifies_with_threshold() -> None:
+    n_bins = 11
+    scores = np.tile(np.arange(n_bins, dtype=np.float64)[:, None], (1, 1))
+    minima = np.zeros((n_bins, 1), dtype=bool)
+    minima[1, 0] = True
+    minima[3, 0] = True
+    orientation = np.zeros_like(scores)
+    orientation[1, 0] = 0.04
+    orientation[3, 0] = -0.3
+
+    neutral = cluster_boundary_candidates(
+        scores,
+        minima,
+        orientation,
         minima_rank_radius=2,
         radius=4,
-        informative=informative,
     )
-    assert masked[3, 0]
-    assert not masked[7].any()
+    assert neutral[1] == neutral[3]
+
+    strong = cluster_boundary_candidates(
+        scores,
+        minima,
+        orientation,
+        minima_rank_radius=2,
+        radius=4,
+        orientation_threshold=0.0,
+    )
+    assert strong[1] != strong[3]
 
 
-def test_merge_close_boundaries_ignores_non_finite_neighborhood_scores() -> None:
-    scores = np.ones((13, 1), dtype=np.float64)
-    scores[4, 0] = 0.0
-    scores[7, 0] = np.nan
-    scores[8, 0] = 0.0
-    scores[9, 0] = 9.0
-    minima = np.zeros_like(scores, dtype=bool)
+def test_cluster_boundary_candidates_radius_zero_and_small_inputs() -> None:
+    n_bins = 10
+    scores = np.tile(np.arange(n_bins, dtype=np.float64)[:, None], (1, 1))
+    minima = np.zeros((n_bins, 1), dtype=bool)
+    minima[2, 0] = True
     minima[4, 0] = True
-    minima[8, 0] = True
+    orientation = np.zeros_like(scores)
 
-    merged = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=6)
+    mapping = cluster_boundary_candidates(
+        scores,
+        minima,
+        orientation,
+        minima_rank_radius=2,
+        radius=0,
+    )
+    assert set(mapping) == {0, 2, 4, n_bins - 1}
+    assert len(set(mapping.values())) == 4
 
-    assert merged[8, 0]
-    assert not merged[4].any()
+    assert cluster_boundary_candidates(
+        np.zeros((2, 2)),
+        np.zeros((2, 2), dtype=bool),
+        np.zeros((2, 2)),
+        minima_rank_radius=1,
+        radius=3,
+    ) == {0: 0, 1: 1}
+    assert cluster_boundary_candidates(
+        np.zeros((1, 1)),
+        np.zeros((1, 1), dtype=bool),
+        np.zeros((1, 1)),
+        minima_rank_radius=1,
+        radius=3,
+    ) == {0: 0}
+    assert (
+        cluster_boundary_candidates(
+            np.zeros((0, 1)),
+            np.zeros((0, 1), dtype=bool),
+            np.zeros((0, 1)),
+            minima_rank_radius=1,
+            radius=3,
+        )
+        == {}
+    )
 
 
-def test_merge_close_boundaries_does_not_transfer_to_ineligible_representative() -> None:
-    scores = np.ones((13, 3), dtype=np.float64)
-    scores[4, 0] = 0.0
-    scores[4, 1] = np.nan
-    scores[4, 2] = 0.0
-    scores[8, 1] = 0.0
-    minima = np.zeros_like(scores, dtype=bool)
-    minima[4, 0] = True
-    minima[4, 2] = True
-    minima[8, 1] = True
-
-    merged = merge_close_boundaries(scores, minima, minima_rank_radius=2, radius=6)
-
-    assert merged[4, 0]
-    assert merged[4, 2]
-    assert not merged[8].any()
-    assert not merged[4, 1]
-
-
-def test_merge_close_boundaries_handles_small_and_empty_inputs() -> None:
-    scores = np.zeros((2, 2), dtype=np.float64)
-    minima = np.zeros((2, 2), dtype=bool)
-
-    merged = merge_close_boundaries(scores, minima, minima_rank_radius=1, radius=3)
-
-    assert merged.shape == minima.shape
-    assert not np.any(merged)
-
-    with pytest.raises(ValueError, match="same shape"):
-        merge_close_boundaries(np.zeros((3, 1)), np.zeros((4, 1), dtype=bool), 1, 1)
+def test_cluster_boundary_candidates_validates_inputs() -> None:
+    scores = np.zeros((5, 1))
+    minima = np.zeros((5, 1), dtype=bool)
+    orientation = np.zeros((5, 1))
     with pytest.raises(ValueError, match="2D"):
-        merge_close_boundaries(np.zeros(3), np.zeros(3, dtype=bool), 1, 1)
+        cluster_boundary_candidates(
+            np.zeros(5), minima, orientation, minima_rank_radius=1, radius=1
+        )
+    with pytest.raises(ValueError, match="same shape"):
+        cluster_boundary_candidates(
+            scores,
+            np.zeros((4, 1), dtype=bool),
+            orientation,
+            minima_rank_radius=1,
+            radius=1,
+        )
     with pytest.raises(ValueError, match="length n_bins"):
-        merge_close_boundaries(
-            np.zeros((5, 1)),
-            np.zeros((5, 1), dtype=bool),
-            1,
-            1,
+        cluster_boundary_candidates(
+            scores,
+            minima,
+            orientation,
+            minima_rank_radius=1,
+            radius=1,
             informative=np.ones(4, dtype=bool),
         )
     with pytest.raises(ValueError, match="boolean"):
-        merge_close_boundaries(
-            np.zeros((5, 1)),
-            np.zeros((5, 1), dtype=bool),
-            1,
-            1,
+        cluster_boundary_candidates(
+            scores,
+            minima,
+            orientation,
+            minima_rank_radius=1,
+            radius=1,
             informative=np.ones(5, dtype=np.int64),
+        )
+    with pytest.raises(ValueError, match="orientation_threshold"):
+        cluster_boundary_candidates(
+            scores,
+            minima,
+            orientation,
+            minima_rank_radius=1,
+            radius=1,
+            orientation_threshold=-0.1,
         )
 
 
