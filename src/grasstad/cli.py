@@ -344,7 +344,7 @@ def _call_overlap_mode(
             prepared.minima,
             informative=prepared.informative,
         )
-        boundary_classes = cluster_boundary_candidates(
+        boundary_clusters = cluster_boundary_candidates(
             prepared.boundary_scores,
             prepared.minima,
             orientation,
@@ -372,7 +372,7 @@ def _call_overlap_mode(
                 pairs_by_scale,
                 penalty=arguments.penalty,
             ),
-            boundary_classes,
+            boundary_clusters,
         )
         LOG.info("Called %d overlapping TADs on %s", len(domains), name)
         for domain in domains:

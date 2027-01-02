@@ -21,7 +21,7 @@ DEFAULT_ORIENTATION_THRESHOLD = 0.05
 
 
 @dataclass
-class _BoundaryClass:
+class _BoundaryCluster:
     representative: int
     orientation: int  # 1 closing, -1 opening, 0 neutral/wildcard
 
@@ -366,30 +366,30 @@ def find_scale_minima(
 
 def _singleton_cluster_map(candidate_bins: Sequence[int], n_bins: int) -> dict[int, int]:
     bins = sorted({*candidate_bins, 0, n_bins - 1})
-    return {boundary: class_id for class_id, boundary in enumerate(bins)}
+    return {boundary: cluster_id for cluster_id, boundary in enumerate(bins)}
 
 
-def _nearest_compatible_class(
-    classes: Sequence[_BoundaryClass],
+def _nearest_compatible_cluster(
+    clusters: Sequence[_BoundaryCluster],
     representatives: Mapping[int, int],
     boundary: int,
     orientation: int,
     radius: int,
 ) -> int | None:
-    """Return the nearest class index compatible with a candidate orientation."""
+    """Return the nearest cluster index compatible with a candidate orientation."""
     for distance in range(radius + 1):
         offsets = (0,) if distance == 0 else (-distance, distance)
-        compatible_class_ids = []
+        compatible_cluster_ids = []
         for offset in offsets:
-            class_id = representatives.get(boundary + offset)
-            if class_id is None:
+            cluster_id = representatives.get(boundary + offset)
+            if cluster_id is None:
                 continue
-            class_orientation = classes[class_id].orientation
-            if orientation != 0 and class_orientation != 0 and orientation != class_orientation:
+            cluster_orientation = clusters[cluster_id].orientation
+            if orientation != 0 and cluster_orientation != 0 and orientation != cluster_orientation:
                 continue
-            compatible_class_ids.append(class_id)
-        if compatible_class_ids:
-            return min(compatible_class_ids)
+            compatible_cluster_ids.append(cluster_id)
+        if compatible_cluster_ids:
+            return min(compatible_cluster_ids)
     return None
 
 
@@ -402,7 +402,7 @@ def cluster_boundary_candidates(
     informative: np.ndarray | None = None,
     orientation_threshold: float = DEFAULT_ORIENTATION_THRESHOLD,
 ) -> dict[int, int]:
-    """Label nearby boundary candidates with orientation-aware equivalence classes.
+    """Label nearby boundary candidates with orientation-aware boundary clusters.
 
     Each local minimum gets a per-scale label from its signed flank asymmetry:
     closing above `orientation_threshold`, opening below `-orientation_threshold`,
@@ -413,9 +413,9 @@ def cluster_boundary_candidates(
     Candidates are processed by descending support, descending maximum
     prominence, then ascending bin index. In this order, a candidate greedily
     joins the nearest representative within `radius` when compatible with the
-    class orientation. Wildcard candidates join any class without changing its
-    orientation, while closing/opening candidates join only matching or
-    still-neutral classes and promote a neutral class. Boundaries are never
+    cluster orientation. Wildcard candidates join any cluster without changing
+    its orientation, while closing/opening candidates join only matching or
+    still-neutral clusters and promote a neutral cluster. Boundaries are never
     removed.
 
     Args:
@@ -423,15 +423,15 @@ def cluster_boundary_candidates(
         minima: Boolean local-minima array with the same shape as `scores`.
         orientation: Signed flank asymmetry array with the same shape.
         minima_rank_radius: Neighborhood half-width in eligible boundary ranks.
-        radius: Maximum bin distance for assigning a class member.
+        radius: Maximum bin distance for assigning a cluster member.
         informative: Optional boolean mask of length `n_bins`; `False` excludes
             a bin from eligible positions used for prominence and sigma.
         orientation_threshold: Minimum absolute asymmetry for a strong
             opening/closing label.
 
     Returns:
-        Mapping from candidate bin index to class ID. All local-minimum bins
-        and chromosome endpoints are included with one class ID per bin.
+        Mapping from candidate bin index to cluster ID. All local-minimum bins
+        and chromosome endpoints are included with one cluster ID per bin.
     """
     if scores.ndim != 2 or minima.ndim != 2 or orientation.ndim != 2:
         raise ValueError("scores, minima, and orientation must be 2D arrays")
@@ -500,35 +500,35 @@ def cluster_boundary_candidates(
             candidate_orientation = 0
         candidates.append((-len(eligible_scales), -max_prominence, boundary, candidate_orientation))
 
-    # Cluster candidates into equivalence classes in the priority order (first one
-    # becomes the representative).
+    # Cluster candidates in the priority order (first one becomes the
+    # representative).
     candidates.sort()
-    classes: list[_BoundaryClass] = []
+    clusters: list[_BoundaryCluster] = []
     representatives: dict[int, int] = {}
     mapping: dict[int, int] = {}
     for _, _, boundary, candidate_orientation in candidates:
-        class_id = _nearest_compatible_class(
-            classes,
+        cluster_id = _nearest_compatible_cluster(
+            clusters,
             representatives,
             boundary,
             candidate_orientation,
             radius,
         )
-        if class_id is None:
-            class_id = len(classes)
-            classes.append(_BoundaryClass(boundary, candidate_orientation))
-            representatives[boundary] = class_id
-        elif classes[class_id].orientation == 0:
-            # A strong candidate promotes a neutral class; wildcards never change it.
-            classes[class_id].orientation = candidate_orientation
-        mapping[boundary] = class_id
+        if cluster_id is None:
+            cluster_id = len(clusters)
+            clusters.append(_BoundaryCluster(boundary, candidate_orientation))
+            representatives[boundary] = cluster_id
+        elif clusters[cluster_id].orientation == 0:
+            # A strong candidate promotes a neutral cluster; wildcards never change it.
+            clusters[cluster_id].orientation = candidate_orientation
+        mapping[boundary] = cluster_id
 
-    # Chromosome endpoints map to their own classes.
-    next_class_id = len(classes)
+    # Chromosome endpoints map to their own clusters.
+    next_cluster_id = len(clusters)
     for endpoint in (0, n_bins - 1):
         if endpoint not in mapping:
-            mapping[endpoint] = next_class_id
-            next_class_id += 1
+            mapping[endpoint] = next_cluster_id
+            next_cluster_id += 1
     return mapping
 
 

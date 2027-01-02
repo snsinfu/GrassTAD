@@ -109,15 +109,15 @@ def test_overlap_masks_uninformative_bins_from_block_mean() -> None:
     assert domains[0].mean == pytest.approx(1.0)
 
 
-def test_deduplicate_domains_keeps_best_score_per_class_pair() -> None:
+def test_deduplicate_domains_keeps_best_score_per_cluster_pair() -> None:
     domains = [
         FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.2),
         FlatDomain(start_bin=2, end_bin=5, mean=1.1, score=0.5),
         FlatDomain(start_bin=1, end_bin=6, mean=1.0, score=0.3),
     ]
-    classes = {1: 0, 2: 0, 5: 1, 6: 2}
+    clusters = {1: 0, 2: 0, 5: 1, 6: 2}
 
-    deduplicated = deduplicate_domains(domains, classes)
+    deduplicated = deduplicate_domains(domains, boundary_clusters=clusters)
 
     assert [(domain.start_bin, domain.end_bin) for domain in deduplicated] == [
         (1, 6),
@@ -131,22 +131,22 @@ def test_deduplicate_domains_tie_breaks_by_start_then_end() -> None:
         FlatDomain(start_bin=2, end_bin=5, mean=1.0, score=0.5),
         FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.5),
     ]
-    classes = {1: 0, 2: 0, 5: 1}
+    clusters = {1: 0, 2: 0, 5: 1}
 
-    deduplicated = deduplicate_domains(domains, classes)
+    deduplicated = deduplicate_domains(domains, clusters)
 
     assert [(domain.start_bin, domain.end_bin) for domain in deduplicated] == [(1, 5)]
 
 
-def test_deduplicate_domains_preserves_distinct_overlaps_and_missing_classes() -> None:
+def test_deduplicate_domains_preserves_distinct_overlaps_and_missing_clusters() -> None:
     domains = [
         FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.5),
         FlatDomain(start_bin=3, end_bin=5, mean=1.0, score=0.4),
         FlatDomain(start_bin=1, end_bin=7, mean=1.0, score=0.3),
     ]
-    classes = {1: 0, 3: 1, 5: 2, 7: 3}
+    clusters = {1: 0, 3: 1, 5: 2, 7: 3}
 
-    deduplicated = deduplicate_domains(domains, classes)
+    deduplicated = deduplicate_domains(domains, clusters)
 
     assert [(domain.start_bin, domain.end_bin) for domain in deduplicated] == [
         (1, 5),

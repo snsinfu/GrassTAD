@@ -134,34 +134,34 @@ def call_overlap(
     return domains
 
 
-def _class_key(bin_index: int, boundary_classes: Mapping[int, int]) -> tuple[int, int]:
-    """Return a hashable class key, with a unique fallback for unmapped bins."""
-    class_id = boundary_classes.get(bin_index)
-    if class_id is None:
+def _cluster_key(bin_index: int, boundary_clusters: Mapping[int, int]) -> tuple[int, int]:
+    """Return a hashable cluster key, with a unique fallback for unmapped bins."""
+    cluster_id = boundary_clusters.get(bin_index)
+    if cluster_id is None:
         return (1, bin_index)
-    return (0, class_id)
+    return (0, cluster_id)
 
 
 def deduplicate_domains(
     domains: Sequence[FlatDomain],
-    boundary_classes: Mapping[int, int],
+    boundary_clusters: Mapping[int, int],
 ) -> list[FlatDomain]:
-    """Keep the highest-scoring domain for each endpoint class pair.
+    """Keep the highest-scoring domain for each endpoint cluster pair.
 
     Args:
         domains: Flat domains from `call_overlap`.
-        boundary_classes: Mapping from candidate boundary bin to equivalence
-            class ID. Missing entries are treated as unique singleton classes.
+        boundary_clusters: Mapping from candidate boundary bin to boundary
+            cluster ID. Missing entries are treated as unique singleton clusters.
 
     Returns:
-        Domains deduplicated by `(start_class, end_class)` and ordered by start
-        bin, end bin, and descending score.
+        Domains deduplicated by `(start_cluster, end_cluster)` and ordered by
+        start bin, end bin, and descending score.
     """
     selected: dict[tuple[tuple[int, int], tuple[int, int]], FlatDomain] = {}
     for domain in domains:
         key = (
-            _class_key(domain.start_bin, boundary_classes),
-            _class_key(domain.end_bin, boundary_classes),
+            _cluster_key(domain.start_bin, boundary_clusters),
+            _cluster_key(domain.end_bin, boundary_clusters),
         )
         existing = selected.get(key)
         if existing is None or (

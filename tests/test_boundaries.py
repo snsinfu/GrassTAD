@@ -517,7 +517,7 @@ def test_cluster_boundary_candidates_wildcards_do_not_bridge_opposites() -> None
     assert mapping[5] != mapping[3]
 
 
-def test_cluster_boundary_candidates_wildcard_does_not_change_strong_class() -> None:
+def test_cluster_boundary_candidates_wildcard_does_not_change_strong_cluster() -> None:
     n_bins = 11
     scores = np.tile(np.arange(n_bins, dtype=np.float64)[:, None], (1, 2))
     minima = np.zeros((n_bins, 2), dtype=bool)
