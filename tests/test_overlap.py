@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from grasstad.matrix import BandedMatrix, MaskedBandedScore
-from grasstad.overlap import call_overlap
+from grasstad.overlap import FlatDomain, call_overlap, deduplicate_domains
 
 
 def make_score(dense: np.ndarray) -> MaskedBandedScore:
@@ -107,6 +107,63 @@ def test_overlap_masks_uninformative_bins_from_block_mean() -> None:
 
     assert [(domain.start_bin, domain.end_bin) for domain in domains] == [(0, 6)]
     assert domains[0].mean == pytest.approx(1.0)
+
+
+def test_deduplicate_domains_keeps_best_score_per_class_pair() -> None:
+    domains = [
+        FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.2),
+        FlatDomain(start_bin=2, end_bin=5, mean=1.1, score=0.5),
+        FlatDomain(start_bin=1, end_bin=6, mean=1.0, score=0.3),
+    ]
+    classes = {1: 0, 2: 0, 5: 1, 6: 2}
+
+    deduplicated = deduplicate_domains(domains, classes)
+
+    assert [(domain.start_bin, domain.end_bin) for domain in deduplicated] == [
+        (1, 6),
+        (2, 5),
+    ]
+    assert deduplicated[1].score == pytest.approx(0.5)
+
+
+def test_deduplicate_domains_tie_breaks_by_start_then_end() -> None:
+    domains = [
+        FlatDomain(start_bin=2, end_bin=5, mean=1.0, score=0.5),
+        FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.5),
+    ]
+    classes = {1: 0, 2: 0, 5: 1}
+
+    deduplicated = deduplicate_domains(domains, classes)
+
+    assert [(domain.start_bin, domain.end_bin) for domain in deduplicated] == [(1, 5)]
+
+
+def test_deduplicate_domains_preserves_distinct_overlaps_and_missing_classes() -> None:
+    domains = [
+        FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.5),
+        FlatDomain(start_bin=3, end_bin=5, mean=1.0, score=0.4),
+        FlatDomain(start_bin=1, end_bin=7, mean=1.0, score=0.3),
+    ]
+    classes = {1: 0, 3: 1, 5: 2, 7: 3}
+
+    deduplicated = deduplicate_domains(domains, classes)
+
+    assert [(domain.start_bin, domain.end_bin) for domain in deduplicated] == [
+        (1, 5),
+        (1, 7),
+        (3, 5),
+    ]
+
+    partially_mapped = deduplicate_domains(domains[:2], {1: 0, 3: 0, 5: 2})
+    assert [(domain.start_bin, domain.end_bin) for domain in partially_mapped] == [(1, 5)]
+    missing_end = deduplicate_domains(
+        [
+            FlatDomain(start_bin=1, end_bin=5, mean=1.0, score=0.5),
+            FlatDomain(start_bin=1, end_bin=6, mean=1.0, score=0.4),
+        ],
+        {1: 0},
+    )
+    assert [(domain.start_bin, domain.end_bin) for domain in missing_end] == [(1, 5), (1, 6)]
 
 
 def test_overlap_fully_masked_interval_is_rejected() -> None:

@@ -7,6 +7,7 @@ import signal
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from logging import INFO, Formatter, StreamHandler, getLogger
 from pathlib import Path
@@ -16,8 +17,11 @@ import numpy as np
 
 from grasstad import __version__
 from grasstad.boundaries import (
+    DEFAULT_ORIENTATION_THRESHOLD,
     build_candidate_pairs,
     build_pairs_by_scale,
+    cluster_boundary_candidates,
+    compute_boundary_orientation,
     compute_boundary_scores,
     filter_pairs_by_size,
     find_scale_minima,
@@ -30,7 +34,7 @@ from grasstad.frequency import (
     frequency_zscore,
 )
 from grasstad.inputs import load_cooler
-from grasstad.matrix import MaskedBandedScore
+from grasstad.matrix import BandedMatrix, MaskedBandedScore
 from grasstad.metadata import (
     CommandInfo,
     RunParameters,
@@ -40,7 +44,7 @@ from grasstad.metadata import (
     summarize_records,
 )
 from grasstad.output import make_record, records_from_forest, write_tsv
-from grasstad.overlap import call_overlap
+from grasstad.overlap import call_overlap, deduplicate_domains
 from grasstad.types import ChromosomeData, ContactInput, DomainRecord
 
 OrganizationMode = Literal["tree", "overlap"]
@@ -156,12 +160,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Local-minimum prominence threshold in standard deviations. Default: 1.96.",
     )
     parser.add_argument(
-        "--merge-radius",
+        "--overlap-cluster-radius",
         type=int,
-        default=0,
+        default=5,
         help=(
-            "Optional radius in bins for merging nearby boundary minima across scales; "
-            "0 disables. Default: 0."
+            "Overlap mode only: maximum bin distance for clustering near-duplicate "
+            "boundary candidates; 0 disables clustering. Default: 5."
+        ),
+    )
+    parser.add_argument(
+        "--overlap-orientation-threshold",
+        type=float,
+        default=DEFAULT_ORIENTATION_THRESHOLD,
+        help=(
+            "Overlap mode only: minimum normalized flank asymmetry |A-B|/(A+B) for "
+            "classifying a boundary minimum as closing or opening; lower values are "
+            "neutral. Default: 0.05."
         ),
     )
     parser.add_argument(
@@ -186,8 +200,13 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
         parser.error("--minima-rank-radius must be at least 1")
     if not math.isfinite(arguments.minima_prominence) or arguments.minima_prominence < 0:
         parser.error("--minima-prominence must be a nonnegative finite number")
-    if arguments.merge_radius < 0:
-        parser.error("--merge-radius must be nonnegative")
+    if arguments.overlap_cluster_radius < 0:
+        parser.error("--overlap-cluster-radius must be nonnegative")
+    if (
+        not math.isfinite(arguments.overlap_orientation_threshold)
+        or not 0.0 <= arguments.overlap_orientation_threshold <= 1.0
+    ):
+        parser.error("--overlap-orientation-threshold must be a finite number between 0 and 1")
     if arguments.max_neighbor_rank < 1:
         parser.error("--max-neighbor-rank must be at least 1")
     if not math.isfinite(arguments.penalty) or arguments.penalty < 0:
@@ -238,19 +257,28 @@ def _parse_chroms(value: str | None) -> list[str] | None:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
+@dataclass(frozen=True)
+class _PreparedChromosome:
+    minima: np.ndarray
+    score: MaskedBandedScore
+    boundary_scores: np.ndarray
+    frequency: BandedMatrix
+    informative: np.ndarray
+
+
 def _prepare_chromosome(
     chromosome: ChromosomeData, arguments: argparse.Namespace
-) -> tuple[np.ndarray, MaskedBandedScore]:
+) -> _PreparedChromosome:
     name = chromosome.info.name
     informative = find_informative_bins(chromosome.counts)
     frequency = fill_missing_diagonal_mean(chromosome.counts)
-    scores = compute_boundary_scores(
+    boundary_scores = compute_boundary_scores(
         frequency,
         arguments.max_size,
         informative=informative,
     )
     minima = find_scale_minima(
-        scores,
+        boundary_scores,
         arguments.minima_rank_radius,
         arguments.minima_prominence,
         informative=informative,
@@ -261,7 +289,13 @@ def _prepare_chromosome(
         noise_scale=arguments.noise_scale,
     )
     LOG.debug("Prepared boundaries and DP score on %s", name)
-    return minima, MaskedBandedScore.from_mask(zscore, informative)
+    return _PreparedChromosome(
+        minima=minima,
+        score=MaskedBandedScore.from_mask(zscore, informative),
+        boundary_scores=boundary_scores,
+        frequency=frequency,
+        informative=informative,
+    )
 
 
 def _call_tree_mode(
@@ -272,15 +306,15 @@ def _call_tree_mode(
     for chromosome in contact_input.chromosomes:
         name = chromosome.info.name
         LOG.info("Calling tree TADs on %s (%d bins)", name, chromosome.info.n_bins)
-        minima, score = _prepare_chromosome(chromosome, arguments)
+        prepared = _prepare_chromosome(chromosome, arguments)
         pairs = build_candidate_pairs(
-            minima,
+            prepared.minima,
             chromosome.info.n_bins,
             max_neighbor_rank=arguments.max_neighbor_rank,
         )
         LOG.debug("Calling partition TAD tree on %s", name)
         roots = call_partition(
-            score,
+            prepared.score,
             pairs,
             penalty=arguments.penalty,
             min_size=arguments.min_size,
@@ -304,7 +338,21 @@ def _call_overlap_mode(
     for chromosome in contact_input.chromosomes:
         name = chromosome.info.name
         LOG.info("Calling overlap TADs on %s (%d bins)", name, chromosome.info.n_bins)
-        minima, score = _prepare_chromosome(chromosome, arguments)
+        prepared = _prepare_chromosome(chromosome, arguments)
+        orientation = compute_boundary_orientation(
+            prepared.frequency,
+            prepared.minima,
+            informative=prepared.informative,
+        )
+        boundary_classes = cluster_boundary_candidates(
+            prepared.boundary_scores,
+            prepared.minima,
+            orientation,
+            arguments.minima_rank_radius,
+            arguments.overlap_cluster_radius,
+            informative=prepared.informative,
+            orientation_threshold=arguments.overlap_orientation_threshold,
+        )
         pairs_by_scale = [
             filter_pairs_by_size(
                 pairs,
@@ -312,16 +360,19 @@ def _call_overlap_mode(
                 arguments.max_size,
             )
             for pairs in build_pairs_by_scale(
-                minima,
+                prepared.minima,
                 chromosome.info.n_bins,
                 max_neighbor_rank=arguments.max_neighbor_rank,
             )
         ]
         LOG.debug("Calling overlapping domains on %s", name)
-        domains = call_overlap(
-            score,
-            pairs_by_scale,
-            penalty=arguments.penalty,
+        domains = deduplicate_domains(
+            call_overlap(
+                prepared.score,
+                pairs_by_scale,
+                penalty=arguments.penalty,
+            ),
+            boundary_classes,
         )
         LOG.info("Called %d overlapping TADs on %s", len(domains), name)
         for domain in domains:
@@ -386,7 +437,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     max_size_bins=arguments.max_size,
                     minima_rank_radius=arguments.minima_rank_radius,
                     minima_prominence_sd=arguments.minima_prominence,
-                    merge_radius_bins=arguments.merge_radius,
+                    overlap_cluster_radius_bins=arguments.overlap_cluster_radius,
+                    overlap_orientation_threshold=arguments.overlap_orientation_threshold,
                     max_neighbor_rank=arguments.max_neighbor_rank,
                     penalty_zscore=arguments.penalty,
                     noise_scale=arguments.noise_scale,

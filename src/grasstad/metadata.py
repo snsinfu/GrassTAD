@@ -35,7 +35,8 @@ class RunParameters:
     max_size_bins: int
     minima_rank_radius: int
     minima_prominence_sd: float
-    merge_radius_bins: int
+    overlap_cluster_radius_bins: int
+    overlap_orientation_threshold: float
     max_neighbor_rank: int
     penalty_zscore: float
     noise_scale: float
@@ -109,7 +110,8 @@ def build_document(
             "max_size_bins": parameters.max_size_bins,
             "minima_rank_radius": parameters.minima_rank_radius,
             "minima_prominence_sd": parameters.minima_prominence_sd,
-            "merge_radius_bins": parameters.merge_radius_bins,
+            "overlap_cluster_radius_bins": parameters.overlap_cluster_radius_bins,
+            "overlap_orientation_threshold": parameters.overlap_orientation_threshold,
             "max_neighbor_rank": parameters.max_neighbor_rank,
             "penalty_zscore": parameters.penalty_zscore,
             "noise_scale": parameters.noise_scale,

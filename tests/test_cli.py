@@ -16,6 +16,8 @@ from grasstad import __version__
 from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
+    cluster_boundary_candidates,
+    compute_boundary_orientation,
     compute_boundary_scores,
     find_scale_minima,
 )
@@ -64,7 +66,8 @@ def test_parser_defaults() -> None:
     assert arguments.minima_prominence == pytest.approx(1.96)
     assert arguments.penalty == pytest.approx(0.1)
     assert arguments.noise_scale == pytest.approx(0.01)
-    assert arguments.merge_radius == 0
+    assert arguments.overlap_cluster_radius == 5
+    assert arguments.overlap_orientation_threshold == pytest.approx(0.05)
     assert arguments.max_neighbor_rank == 5
     assert arguments.output == "-"
     assert arguments.metadata == "none"
@@ -80,6 +83,42 @@ def test_parser_accepts_custom_max_neighbor_rank() -> None:
     arguments = build_parser().parse_args(["matrix.mcool", "--max-neighbor-rank", "9"])
 
     assert arguments.max_neighbor_rank == 9
+
+
+def test_parser_accepts_custom_overlap_options() -> None:
+    arguments = build_parser().parse_args(
+        [
+            "matrix.mcool",
+            "--overlap-cluster-radius",
+            "3",
+            "--overlap-orientation-threshold",
+            "0.2",
+        ]
+    )
+
+    assert arguments.overlap_cluster_radius == 3
+    assert arguments.overlap_orientation_threshold == pytest.approx(0.2)
+
+
+def test_invalid_overlap_options_are_argument_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["matrix.mcool", "--overlap-cluster-radius", "-1"])
+    assert "--overlap-cluster-radius must be nonnegative" in capsys.readouterr().err
+
+    for value in ("-0.1", "1.1", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            main(["matrix.mcool", "--overlap-orientation-threshold", value])
+        assert (
+            "--overlap-orientation-threshold must be a finite number between 0 and 1"
+            in capsys.readouterr().err
+        )
+
+
+def test_merge_radius_option_is_no_longer_accepted() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["matrix.mcool", "--merge-radius", "5"])
 
 
 def test_invalid_noise_scale_is_an_argument_error(
@@ -210,7 +249,8 @@ def test_metadata_header_precedes_tsv_and_records_resolved_run(
         "max_size_bins": 8,
         "minima_rank_radius": 2,
         "minima_prominence_sd": 1.0,
-        "merge_radius_bins": 0,
+        "overlap_cluster_radius_bins": 5,
+        "overlap_orientation_threshold": 0.05,
         "max_neighbor_rank": 3,
         "penalty_zscore": 0.1,
         "noise_scale": 0.01,
@@ -587,6 +627,89 @@ def test_tree_and_overlap_modes_preserve_boundary_minima(
         assert np.array_equal(minima, expected_minima)
 
 
+def test_overlap_mode_uses_boundary_cluster_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "matrix.cool"
+    write_cooler(path, {"chr1": make_block_counts(12, [(0, 5), (6, 11)])})
+    orientation_calls: list[np.ndarray] = []
+    cluster_calls: list[tuple[int, float, np.ndarray]] = []
+    original_orientation = compute_boundary_orientation
+    original_cluster = cluster_boundary_candidates
+
+    def capture_orientation(
+        frequency: BandedMatrix,
+        minima: np.ndarray,
+        informative: np.ndarray | None = None,
+    ) -> np.ndarray:
+        orientation_calls.append(minima.copy())
+        return original_orientation(frequency, minima, informative=informative)
+
+    def capture_cluster(
+        scores: np.ndarray,
+        minima: np.ndarray,
+        orientation: np.ndarray,
+        minima_rank_radius: int,
+        radius: int,
+        informative: np.ndarray | None = None,
+        orientation_threshold: float = 0.05,
+    ) -> dict[int, int]:
+        cluster_calls.append((radius, orientation_threshold, minima.copy()))
+        return original_cluster(
+            scores,
+            minima,
+            orientation,
+            minima_rank_radius,
+            radius,
+            informative=informative,
+            orientation_threshold=orientation_threshold,
+        )
+
+    monkeypatch.setattr("grasstad.cli.compute_boundary_orientation", capture_orientation)
+    monkeypatch.setattr("grasstad.cli.cluster_boundary_candidates", capture_cluster)
+
+    def run_mode(mode: str) -> None:
+        assert (
+            main(
+                [
+                    str(path),
+                    "--mode",
+                    mode,
+                    "--no-balance",
+                    "--min-size",
+                    "3",
+                    "--max-size",
+                    "8",
+                    "--minima-rank-radius",
+                    "2",
+                    "--minima-prominence",
+                    "1.0",
+                    "--overlap-cluster-radius",
+                    "4",
+                    "--overlap-orientation-threshold",
+                    "0.2",
+                    "-o",
+                    str(tmp_path / f"{mode}.tsv"),
+                ]
+            )
+            == 0
+        )
+
+    run_mode("tree")
+    assert orientation_calls == []
+    assert cluster_calls == []
+
+    run_mode("overlap")
+    assert len(orientation_calls) == 1
+    assert len(cluster_calls) == 1
+    radius, threshold, minima = cluster_calls[0]
+    assert radius == 4
+    assert threshold == pytest.approx(0.2)
+    assert minima.shape == (12, 8)
+    assert np.array_equal(minima, orientation_calls[0])
+
+
 def test_tree_and_overlap_modes_pass_max_neighbor_rank(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -739,8 +862,12 @@ def test_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
 
     with pytest.raises(SystemExit):
         main([str(path), "--min-size", "5", "--max-size", "3"])
-    with pytest.raises(SystemExit):
-        main([str(path), "--merge-radius", "-1"])
+    for options in (
+        ["--overlap-cluster-radius", "-1"],
+        ["--overlap-orientation-threshold", "1.5"],
+    ):
+        with pytest.raises(SystemExit):
+            main([str(path), *options])
 
     assert main([str(path), "--chroms", "chrX", "--no-balance"]) == 1
     stderr = capsys.readouterr().err

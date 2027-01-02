@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from logging import getLogger
 
@@ -131,3 +132,50 @@ def call_overlap(
     )
     LOG.debug("Selected %d overlapping domains", len(domains))
     return domains
+
+
+def _class_key(bin_index: int, boundary_classes: Mapping[int, int]) -> tuple[int, int]:
+    """Return a hashable class key, with a unique fallback for unmapped bins."""
+    class_id = boundary_classes.get(bin_index)
+    if class_id is None:
+        return (1, bin_index)
+    return (0, class_id)
+
+
+def deduplicate_domains(
+    domains: Sequence[FlatDomain],
+    boundary_classes: Mapping[int, int],
+) -> list[FlatDomain]:
+    """Keep the highest-scoring domain for each endpoint class pair.
+
+    Args:
+        domains: Flat domains from `call_overlap`.
+        boundary_classes: Mapping from candidate boundary bin to equivalence
+            class ID. Missing entries are treated as unique singleton classes.
+
+    Returns:
+        Domains deduplicated by `(start_class, end_class)` and ordered by start
+        bin, end bin, and descending score.
+    """
+    selected: dict[tuple[tuple[int, int], tuple[int, int]], FlatDomain] = {}
+    for domain in domains:
+        key = (
+            _class_key(domain.start_bin, boundary_classes),
+            _class_key(domain.end_bin, boundary_classes),
+        )
+        existing = selected.get(key)
+        if existing is None or (
+            domain.score > existing.score
+            or (
+                domain.score == existing.score
+                and (domain.start_bin, domain.end_bin) < (existing.start_bin, existing.end_bin)
+            )
+        ):
+            selected[key] = domain
+
+    deduplicated = sorted(
+        selected.values(),
+        key=lambda domain: (domain.start_bin, domain.end_bin, -domain.score),
+    )
+    LOG.debug("Deduplicated %d domains to %d", len(domains), len(deduplicated))
+    return deduplicated
