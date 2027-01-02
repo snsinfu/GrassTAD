@@ -134,45 +134,11 @@ An undefined score is not included in sigma or neighborhoods and cannot be a
 local minimum. Chromosome endpoint bins `0` and `L - 1` are always candidate
 boundaries.
 
-### 2.4 Optional cross-scale boundary merging
+### 2.4 Candidate boundary pairs
 
-Cross-scale boundary merging is disabled by default (`--merge-radius 0`). When
-enabled, nearby boundary minima from different scales are merged into
-representatives before candidate-pair construction. Merging uses the same
-per-scale eligible boundary lists `B_w` and scale standard deviations
-`sigma_w` as local-minimum detection.
-
-For each unique internal bin that is a minimum at one or more scales:
-
-```text
-support(i) = number of scales where i is a local minimum
-prominence_w(i) = (max_{k in N_w(j_i)} S_w(B_w[k]) - S_w(i)) / sigma_w
-max_prominence(i) = max prominence_w(i) over scales where i is a minimum
-```
-
-Here `j_i` is the rank of bin `i` in `B_w`, and `N_w(j_i)` is its rank
-neighborhood in the same scale.
-
-Candidates are ordered by descending `support`, then descending
-`max_prominence`, then ascending bin index. Walking this order, a candidate is
-suppressed when it is within merge radius `R` bins of an already selected
-representative; otherwise it is selected. Suppressed minima transfer each
-scale flag to the nearest selected representative within `R` that is eligible
-(finite score) at that scale, with ties favoring the higher-priority
-representative. If no selected representative within `R` is eligible at that
-scale, the flag is dropped. The suppressed bin's own flags are cleared. The
-default radius is `R = 0`, which disables merging.
-
-Merging is cross-scale, so when enabled a boundary supported by several scales
-can replace nearby one-scale minima. With `minima_rank_radius = 5` and `R = 5`,
-selected representative bins are at least 6 bins apart, matching OnTAD's
-within-scale minimum spacing.
-
-### 2.5 Candidate boundary pairs
-
-The union of local minima over all windows (optionally merged as in section
-2.4) gives the candidate boundary set. Endpoint bins `0` and `L - 1` are added
-to every scale. Let `Q` be `--max-neighbor-rank` (default `5`). The following
+The union of local minima over all windows gives the candidate boundary set.
+Endpoint bins `0` and `L - 1` are added to every scale. Let `Q` be
+`--max-neighbor-rank` (default `5`). The following
 greedy pre-pairing rule bounds candidate pairs per scale and prevents intervals
 from jumping over many same-scale boundary minima. The rank is the position
 among that scale's local minima, not a bin distance.
@@ -330,10 +296,98 @@ different subpopulations, or domains detected at different scales, can overlap
 without forming a clean nesting hierarchy. Flat overlap mode reports such
 domains without a parent-child hierarchy.
 
+### 5.1 Boundary orientation and equivalence classes
+
+Local minima across scales may contain several nearby candidates for the same
+boundary. Tree mode selects an optimal subset through the partition DP, while
+flat overlap mode selects domains independently at each scale. Without
+consolidation, those per-scale selections produce near-duplicate overlap
+domains. Removing or merging nearby boundaries would also discard genuine small
+domains bounded by close minima.
+
+Overlap mode therefore labels boundary candidates into orientation-aware
+equivalence classes to distinguish shifted detections of one boundary from
+boundaries that delimit different domains. These labels never remove
+boundaries; all local minima remain candidates for pairing and scoring.
+
+For each scale-local minimum bin `i` at window `w`, define upstream and
+downstream diagonal block means using the same clipped widths `w_L` and `w_R`
+as section 2.2:
+
+```text
+A_w(i) = mean of F over valid cells in [i - w_L, i - 1] x [i - w_L, i - 1]
+B_w(i) = mean of F over valid cells in [i + 1, i + w_R] x [i + 1, i + w_R]
+asymmetry_w(i) = (A_w(i) - B_w(i)) / (A_w(i) + B_w(i))
+```
+
+The boundary bin `i` is excluded from both blocks. If either block has no valid
+cells or `A_w(i) + B_w(i) == 0`, the asymmetry is `0`. Positive asymmetry
+indicates a closing boundary (stronger upstream domain); negative asymmetry
+indicates an opening boundary (stronger downstream domain).
+
+Let `theta` be `--overlap-orientation-threshold` (default `0.05`, finite in
+`[0, 1]`). Each scale-local minimum is classified independently:
+
+```text
+closing if asymmetry_w(i) >= theta
+opening if asymmetry_w(i) <= -theta
+neutral otherwise
+```
+
+For each internal candidate bin that is a local minimum at one or more scales,
+the per-scale labels combine into one candidate label:
+
+- any closing and any opening labels give a **wildcard**;
+- closing labels with no opening labels give **closing**;
+- opening labels with no closing labels give **opening**;
+- neutral labels only give a wildcard.
+
+Wildcard therefore represents both ambiguous and undecidable orientation.
+
+Candidate priority uses the same support and prominence definitions as local
+minimum detection:
+
+```text
+support(i) = number of scales where i is a local minimum
+prominence_w(i) = (max_{k in N_w(j_i)} S_w(B_w[k]) - S_w(i)) / sigma_w
+max_prominence(i) = max prominence_w(i) over scales where i is a minimum
+```
+
+Here `j_i` is the rank of bin `i` in `B_w`, and `N_w(j_i)` is its rank
+neighborhood in the same scale. Let `R` be `--overlap-cluster-radius` (default
+`5`).
+
+Each equivalence class has one representative bin and a class orientation. A
+new class starts neutral. When the first closing or opening candidate joins
+the class, the class orientation becomes that strong orientation.
+
+To build equivalence classes, stronger candidates establish class
+representatives first, so weaker nearby candidates can attach to a stable
+representative. Process internal candidate bins in descending support,
+descending `max_prominence`, then ascending bin index. For each candidate, find
+the nearest representative within `R` bins whose class orientation is
+compatible. Assign the candidate to that class when one exists; otherwise
+create a new class with the candidate as representative.
+
+Compatibility rules:
+
+- A closing candidate joins a closing class or a neutral class. A neutral class
+  promoted this way becomes closing.
+- An opening candidate joins an opening class or a neutral class. A neutral
+  class promoted this way becomes opening.
+- A wildcard candidate joins any class. Joining does not change the class
+  orientation.
+
+Wildcards therefore never bridge opposite strong orientations into one class.
+With `R = 0`, every candidate bin forms its own class. The class map is used
+only for overlap-domain deduplication as described in section 5.3.
+
+### 5.2 Per-scale domain selection
+
 For each window scale `w` in `1, ..., max_size`:
 
-1. Use that scale's local minima (optionally merged as in section 2.4) plus
-   chromosome endpoints as boundary candidates.
+1. Use that scale's local minima plus chromosome endpoints as boundary
+   candidates.
 2. Use that scale's geometric boundary pairs, explicitly filtered by the size
    range.
 3. Score each candidate interval independently on the damped frequency
@@ -352,11 +406,23 @@ flat_score(a, b) = block_mean(a, b) - max(left_flank_mean, right_flank_mean) - p
    intervals, allows gaps, and allows adjacent intervals to share a boundary
    bin.
 
-Union the selected intervals across all scales and deduplicate exact
-`(chrom, start_bin, end_bin)` intervals by keeping the highest-scoring record.
-Partial overlaps and containment are retained. Every emitted domain has
-`parent_id = NA` and `tad_level = 1`. Because no hierarchy is built in this
-mode, `tad_mean` is the full block mean and does not exclude other domains.
+### 5.3 Cross-scale domain selection
+
+After all scales are processed:
+
+1. Union the selected intervals across scales.
+2. Deduplicate exact `(chrom, start_bin, end_bin)` intervals, keeping the
+   highest-scoring record.
+3. Map each remaining domain to
+   `(class(start_bin), class(end_bin))` using section 5.1.
+4. Keep the highest-scoring domain for each class pair. Break ties by smaller
+   start bin, then smaller end bin.
+
+Chromosome endpoints are separate singleton classes. Domains with different
+endpoint class pairs remain in the output even when they partially overlap or
+one contains the other. Every emitted domain has `parent_id = NA` and
+`tad_level = 1`. Because no hierarchy is built in this mode, `tad_mean` is the
+full block mean and does not exclude other domains.
 
 ## 6. Output conventions
 
@@ -398,11 +464,20 @@ true overlaps in flat overlap mode still overlap as intended.
 
 ## 7. Complexity
 
-The banded matrix, masked value and validity prefixes for boundary detection
-and DP, and their partial-sum bands require `O(L * max_size)` memory per
-chromosome. Boundary statistics require `O(L * max_size)` block queries.
-Candidate-pair construction marks at most `O(Q * sum_w |B_w|)` pairs per
-chromosome, plus endpoint pairs, where `B_w` is the scale-`w` boundary list and
-`Q` is the maximum neighbor rank. The dynamic programming is restricted to
-allowed candidate pairs and maximum interval length, avoiding dense `L x L`
-scoring tables.
+Per chromosome:
+
+- The banded matrix, masked value and validity prefixes for boundary detection
+  and DP, and their partial-sum bands require `O(L * max_size)` memory.
+- Boundary statistics require `O(L * max_size)` block queries.
+- Boundary orientation queries use the same diagonal-block prefix sums in
+  `O(1)` time per local minimum.
+- Candidate clustering checks at most `2R + 1` nearby representative bins per
+  candidate, taking `O(K * R)` time for `K` candidate bins and cluster radius
+  `R`.
+- Overlap domain deduplication takes linear time in the selected domains plus
+  sorting.
+- Candidate-pair construction marks at most `O(Q * sum_w |B_w|)` pairs plus
+  endpoint pairs, where `B_w` is the scale-`w` boundary list and `Q` is the
+  maximum neighbor rank.
+- The dynamic programming is restricted to allowed candidate pairs and maximum
+  interval length, avoiding dense `L x L` scoring tables.
