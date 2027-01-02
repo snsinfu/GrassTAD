@@ -7,7 +7,7 @@ and row `n_bins - 1` are chromosome endpoint bins.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from logging import getLogger
 
@@ -371,27 +371,26 @@ def _singleton_cluster_map(candidate_bins: Sequence[int], n_bins: int) -> dict[i
 
 def _nearest_compatible_class(
     classes: Sequence[_BoundaryClass],
+    representatives: Mapping[int, int],
     boundary: int,
     orientation: int,
     radius: int,
 ) -> int | None:
     """Return the nearest class index compatible with a candidate orientation."""
-    best_class_id: int | None = None
-    best_distance: int | None = None
-    for class_id, boundary_class in enumerate(classes):
-        distance = abs(boundary - boundary_class.representative)
-        if distance > radius:
-            continue
-        if (
-            orientation != 0
-            and boundary_class.orientation != 0
-            and orientation != boundary_class.orientation
-        ):
-            continue
-        if best_distance is None or distance < best_distance:
-            best_class_id = class_id
-            best_distance = distance
-    return best_class_id
+    for distance in range(radius + 1):
+        offsets = (0,) if distance == 0 else (-distance, distance)
+        compatible_class_ids = []
+        for offset in offsets:
+            class_id = representatives.get(boundary + offset)
+            if class_id is None:
+                continue
+            class_orientation = classes[class_id].orientation
+            if orientation != 0 and class_orientation != 0 and orientation != class_orientation:
+                continue
+            compatible_class_ids.append(class_id)
+        if compatible_class_ids:
+            return min(compatible_class_ids)
+    return None
 
 
 def cluster_boundary_candidates(
@@ -505,10 +504,12 @@ def cluster_boundary_candidates(
     # becomes the representative).
     candidates.sort()
     classes: list[_BoundaryClass] = []
+    representatives: dict[int, int] = {}
     mapping: dict[int, int] = {}
     for _, _, boundary, candidate_orientation in candidates:
         class_id = _nearest_compatible_class(
             classes,
+            representatives,
             boundary,
             candidate_orientation,
             radius,
@@ -516,6 +517,7 @@ def cluster_boundary_candidates(
         if class_id is None:
             class_id = len(classes)
             classes.append(_BoundaryClass(boundary, candidate_orientation))
+            representatives[boundary] = class_id
         elif classes[class_id].orientation == 0:
             # A strong candidate promotes a neutral class; wildcards never change it.
             classes[class_id].orientation = candidate_orientation
