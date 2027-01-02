@@ -6,6 +6,7 @@ import pytest
 from grasstad.boundaries import (
     build_candidate_pairs,
     build_pairs_by_scale,
+    compute_boundary_orientation,
     compute_boundary_scores,
     filter_pairs_by_size,
     find_scale_minima,
@@ -153,6 +154,104 @@ def test_compute_boundary_scores_all_informative_matches_unmasked() -> None:
     masked = compute_boundary_scores(band, max_size=3, informative=informative)
 
     assert np.array_equal(unmasked, masked)
+
+
+def _set_symmetric_block(dense: np.ndarray, start: int, end: int, value: float) -> None:
+    dense[start : end + 1, start : end + 1] = value
+
+
+def test_compute_boundary_orientation_compares_upstream_and_downstream_blocks() -> None:
+    n_bins = 9
+    max_size = 2
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    _set_symmetric_block(dense, 2, 3, 3.0)
+    _set_symmetric_block(dense, 5, 6, 1.0)
+    band = band_from_dense(dense, band_width=2 * max_size)
+    minima = np.zeros((n_bins, max_size), dtype=bool)
+    minima[4, 1] = True
+
+    orientation = compute_boundary_orientation(band, minima)
+
+    assert orientation.shape == (n_bins, max_size)
+    assert orientation[4, 1] == pytest.approx((3.0 - 1.0) / (3.0 + 1.0))
+    assert np.count_nonzero(orientation) == 1
+
+    reversed_dense = np.zeros_like(dense)
+    _set_symmetric_block(reversed_dense, 2, 3, 1.0)
+    _set_symmetric_block(reversed_dense, 5, 6, 3.0)
+    reversed_band = band_from_dense(reversed_dense, band_width=2 * max_size)
+    reversed_orientation = compute_boundary_orientation(reversed_band, minima)
+    assert reversed_orientation[4, 1] == pytest.approx(-0.5)
+
+
+def test_compute_boundary_orientation_masks_uninformative_bins() -> None:
+    n_bins = 7
+    max_size = 2
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    _set_symmetric_block(dense, 1, 2, 4.0)
+    dense[4, 4] = 2.0
+    dense[5, 5] = 10.0
+    dense[4, 5] = dense[5, 4] = 6.0
+    band = band_from_dense(dense, band_width=2 * max_size)
+    minima = np.zeros((n_bins, max_size), dtype=bool)
+    minima[3, 1] = True
+
+    unmasked = compute_boundary_orientation(band, minima)
+    assert unmasked[3, 1] == pytest.approx((4.0 - 6.0) / (4.0 + 6.0))
+
+    informative = np.ones(n_bins, dtype=bool)
+    informative[5] = False
+    masked = compute_boundary_orientation(band, minima, informative=informative)
+    assert masked[3, 1] == pytest.approx((4.0 - 2.0) / (4.0 + 2.0))
+
+    informative[4] = False
+    empty_downstream = compute_boundary_orientation(band, minima, informative=informative)
+    assert empty_downstream[3, 1] == 0.0
+
+
+def test_compute_boundary_orientation_uses_clipped_block_means() -> None:
+    n_bins = 5
+    max_size = 2
+    dense = np.zeros((n_bins, n_bins), dtype=np.float64)
+    dense[0, 0] = 6.0
+    _set_symmetric_block(dense, 2, 3, 2.0)
+    band = band_from_dense(dense, band_width=2 * max_size)
+    minima = np.zeros((n_bins, max_size), dtype=bool)
+    minima[1, 1] = True
+
+    orientation = compute_boundary_orientation(band, minima)
+
+    assert orientation[1, 1] == pytest.approx((6.0 - 2.0) / (6.0 + 2.0))
+
+
+def test_compute_boundary_orientation_handles_zero_sum_and_endpoints() -> None:
+    n_bins = 5
+    max_size = 2
+    band = band_from_dense(np.zeros((n_bins, n_bins)), band_width=2 * max_size)
+    minima = np.zeros((n_bins, max_size), dtype=bool)
+    minima[0, 0] = True
+    minima[2, 0] = True
+    minima[-1, 1] = True
+
+    orientation = compute_boundary_orientation(band, minima)
+
+    assert np.all(orientation == 0.0)
+
+
+def test_compute_boundary_orientation_validates_inputs() -> None:
+    band = band_from_dense(np.ones((5, 5)), band_width=4)
+    with pytest.raises(ValueError, match="2D"):
+        compute_boundary_orientation(band, np.zeros(5, dtype=bool))
+    with pytest.raises(ValueError, match="row count"):
+        compute_boundary_orientation(band, np.zeros((4, 2), dtype=bool))
+    with pytest.raises(ValueError, match="length n_bins"):
+        compute_boundary_orientation(band, np.zeros((5, 2), dtype=bool), informative=np.ones(4))
+    with pytest.raises(ValueError, match="boolean"):
+        compute_boundary_orientation(
+            band,
+            np.zeros((5, 2), dtype=bool),
+            informative=np.ones(5, dtype=np.int64),
+        )
 
 
 def test_find_scale_minima_detects_depleted_boundary() -> None:

@@ -16,6 +16,7 @@ from numba import njit
 from grasstad.matrix import BandedMatrix, masked_prefixes
 
 LOG = getLogger(__name__)
+DEFAULT_ORIENTATION_THRESHOLD = 0.05
 
 
 @njit(cache=True)
@@ -251,6 +252,73 @@ def compute_boundary_scores(
         frequency.band_width,
         int(max_size),
     )
+
+
+def compute_boundary_orientation(
+    frequency: BandedMatrix,
+    minima: np.ndarray,
+    informative: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compare upstream and downstream diagonal block means at boundary minima.
+
+    For a local minimum at boundary `i` and window `w`, the upstream block is
+    `[i - w_L, i - 1]` and the downstream block is `[i + 1, i + w_R]`, with
+    widths clipped at chromosome edges. The signed asymmetry
+    `(A - B) / (A + B)` is positive for immediately closing boundaries and
+    negative for opening boundaries. Means use only valid cells whose endpoint
+    bins are informative. Undefined, empty, and non-minimum entries are zero.
+
+    Args:
+        frequency: Observed contact-frequency band for one chromosome.
+        minima: Boolean local-minima array with shape
+            `(frequency.n_bins, n_scales)`.
+        informative: Optional boolean mask of length `frequency.n_bins`; `False`
+            masks cells touching that bin from sums and counts.
+
+    Returns:
+        Float array with the same shape as `minima`, containing signed
+        asymmetry at local minima and zero elsewhere.
+    """
+    mask = _validate_informative(frequency.n_bins, informative)
+    minima_array = np.asarray(minima)
+    if minima_array.ndim != 2:
+        raise ValueError("minima must be a 2D array")
+    if minima_array.shape[0] != frequency.n_bins:
+        raise ValueError("minima row count must match n_bins")
+
+    orientation = np.zeros(minima_array.shape, dtype=np.float64)
+    value_prefix, weight_prefix = masked_prefixes(frequency, mask)
+    n_bins = frequency.n_bins
+
+    for scale_index in range(minima_array.shape[1]):
+        window = scale_index + 1
+        for boundary_value in np.flatnonzero(minima_array[:, scale_index]):
+            boundary = int(boundary_value)
+            if boundary <= 0 or boundary >= n_bins - 1:
+                continue
+
+            left_width = min(boundary, window)
+            right_width = min(n_bins - 1 - boundary, window)
+            upstream_start = boundary - left_width
+            upstream_end = boundary - 1
+            downstream_start = boundary + 1
+            downstream_end = boundary + right_width
+
+            upstream_count = weight_prefix.diagonal_block_sum(upstream_start, upstream_end)
+            downstream_count = weight_prefix.diagonal_block_sum(downstream_start, downstream_end)
+            if upstream_count <= 0.0 or downstream_count <= 0.0:
+                continue
+
+            upstream_sum = value_prefix.diagonal_block_sum(upstream_start, upstream_end)
+            downstream_sum = value_prefix.diagonal_block_sum(downstream_start, downstream_end)
+            upstream_mean = upstream_sum / upstream_count
+            downstream_mean = downstream_sum / downstream_count
+            total = upstream_mean + downstream_mean
+            if not np.isfinite(total) or total == 0.0:
+                continue
+            orientation[boundary, scale_index] = (upstream_mean - downstream_mean) / total
+
+    return orientation
 
 
 def find_scale_minima(
